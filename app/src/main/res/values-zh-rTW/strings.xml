@@ -75,7 +75,12 @@
     <string name="models_not_ready_msg">尚未找到 ASFT 模型檔案，請先至「模型下載」頁面下載，或以 adb push 放入本機模型目錄。</string>
 
     <string name="about_title">About DreamLite2 ASFT</string>
-    <string name="about_language_label">介面語言 (Language)</string>
+    <string name="about_asft_banner">ASFT: Streaming loading 即使是 4GB RAM 手機也能運行</string>
+    <string name="about_links_title">專案與模型連結 (Links)</string>
+    <string name="about_link_github">GitHub: scsonic/AndroidDreamLite2</string>
+    <string name="about_link_dreamlite2_hf">官方 DreamLite2 Hugging Face</string>
+    <string name="about_thanks_title">特別感謝 (Acknowledgements)</string>
+    <string name="about_thanks_desc">特別感謝 ByteDance 訓練並開源 DreamLite2 模型。</string>
     <string name="about_hardware_title">硬體與推論 Backend</string>
     <string name="about_bench_title">GEMM Benchmark（CPU / OpenCL / Vulkan / NPU）</string>
     <string name="btn_run_benchmark">執行 GEMM Benchmark</string>

@@ -75,7 +75,12 @@
     <string name="models_not_ready_msg">ASFT models not found. Go to Models tab to download or push files into the local model directory.</string>
 
     <string name="about_title">About DreamLite2 ASFT</string>
-    <string name="about_language_label">App Language</string>
+    <string name="about_asft_banner">ASFT: Streaming loading — runs even on 4GB RAM phones</string>
+    <string name="about_links_title">Project &amp; Model Links</string>
+    <string name="about_link_github">GitHub: scsonic/AndroidDreamLite2</string>
+    <string name="about_link_dreamlite2_hf">Official DreamLite2 on Hugging Face</string>
+    <string name="about_thanks_title">Acknowledgements</string>
+    <string name="about_thanks_desc">Special thanks to ByteDance for training and releasing the DreamLite2 model.</string>
     <string name="about_hardware_title">Hardware &amp; Backends</string>
     <string name="about_bench_title">GEMM Benchmark (CPU / OpenCL / Vulkan / NPU)</string>
     <string name="btn_run_benchmark">Run GEMM Benchmark</string>

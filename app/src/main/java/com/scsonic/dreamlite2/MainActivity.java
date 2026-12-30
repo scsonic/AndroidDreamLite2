@@ -3,6 +3,7 @@ package com.scsonic.dreamlite2;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -110,7 +111,7 @@ public class MainActivity extends AppCompatActivity {
     private Button btnDownloadModels, btnCancelDownload, btnOpenCanvasEditor;
     private Button btnTogglePauseQueue, btnClearFinishedQueue, btnRunBenchmark;
     private EditText etPrompt, etSteps, etSeed, etDownloadUrl;
-    private Spinner spResolution, spBackend, spLanguage;
+    private Spinner spResolution, spBackend;
     private ProgressBar progressGen, progressDownload;
     private TextView tvStatus, tvTopBackendBadge, tvModelDir, tvModelFilesStatus, tvDownloadStatus, tvHardwareInfo;
     private TextView tvQueueState, tvQueueEmpty, tvBenchmarkResult;
@@ -122,7 +123,6 @@ public class MainActivity extends AppCompatActivity {
     private final ImageView[] refThumbViews = new ImageView[4];
     private int pendingPickSlot = 0;
     private Bitmap lastOutputBitmap = null;
-    private boolean langSpinnerReady = false;
 
     private ActivityResultLauncher<String> pickImageLauncher;
 
@@ -174,7 +174,6 @@ public class MainActivity extends AppCompatActivity {
 
         spResolution = findViewById(R.id.spResolution);
         spBackend = findViewById(R.id.spBackend);
-        spLanguage = findViewById(R.id.spLanguage);
 
         progressGen = findViewById(R.id.progressGen);
         progressDownload = findViewById(R.id.progressDownload);
@@ -231,36 +230,6 @@ public class MainActivity extends AppCompatActivity {
         beAdapter.setDropDownViewResource(R.layout.spinner_dropdown_item);
         spBackend.setAdapter(beAdapter);
         spBackend.setSelection(0); // Auto
-
-        String[] langs = {"System Default", "English", "繁體中文", "简体中文"};
-        ArrayAdapter<String> langAdapter = new ArrayAdapter<>(
-                this, R.layout.spinner_item, langs);
-        langAdapter.setDropDownViewResource(R.layout.spinner_dropdown_item);
-        spLanguage.setAdapter(langAdapter);
-
-        LocaleListCompat curLocales = AppCompatDelegate.getApplicationLocales();
-        if (!curLocales.isEmpty()) {
-            String tag = curLocales.toLanguageTags();
-            if (tag.startsWith("en")) spLanguage.setSelection(1);
-            else if (tag.contains("TW") || tag.contains("Hant")) spLanguage.setSelection(2);
-            else if (tag.startsWith("zh")) spLanguage.setSelection(3);
-        }
-        spLanguage.post(() -> langSpinnerReady = true);
-        spLanguage.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                if (!langSpinnerReady) return;
-                LocaleListCompat target;
-                if (pos == 1) target = LocaleListCompat.forLanguageTags("en");
-                else if (pos == 2) target = LocaleListCompat.forLanguageTags("zh-TW");
-                else if (pos == 3) target = LocaleListCompat.forLanguageTags("zh-CN");
-                else target = LocaleListCompat.getEmptyLocaleList();
-                if (!target.equals(AppCompatDelegate.getApplicationLocales())) {
-                    AppCompatDelegate.setApplicationLocales(target);
-                }
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
-        });
     }
 
     private void setupRefSlots() {
@@ -347,6 +316,10 @@ public class MainActivity extends AppCompatActivity {
         btnTogglePauseQueue.setOnClickListener(v -> queueManager.setPaused(!queueManager.isPaused()));
         btnClearFinishedQueue.setOnClickListener(v -> queueManager.clearFinished());
         btnRunBenchmark.setOnClickListener(v -> runGemmBenchmarkAsync());
+
+        findViewById(R.id.rowAsftLink).setOnClickListener(v -> openUrl("https://huggingface.co/evankuo/ASFT/tree/main"));
+        findViewById(R.id.rowGithubLink).setOnClickListener(v -> openUrl("https://github.com/scsonic/AndroidDreamLite2"));
+        findViewById(R.id.rowDreamLite2HfLink).setOnClickListener(v -> openUrl("https://huggingface.co/ByteDance/DreamLite2"));
 
         btnDownloadModels.setOnClickListener(v -> startDownloadModels());
         btnCancelDownload.setOnClickListener(v -> {
@@ -688,6 +661,14 @@ public class MainActivity extends AppCompatActivity {
 
     private String getQnnLibDir() {
         return getApplicationInfo().nativeLibraryDir;
+    }
+
+    private void openUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            Toast.makeText(this, url, Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void runGemmBenchmarkAsync() {
