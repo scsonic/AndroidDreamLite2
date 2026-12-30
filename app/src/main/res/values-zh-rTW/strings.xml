@@ -78,6 +78,7 @@
     <string name="about_asft_banner">ASFT: Streaming loading 即使是 4GB RAM 手機也能運行</string>
     <string name="about_links_title">專案與模型連結 (Links)</string>
     <string name="about_link_github">GitHub: scsonic/AndroidDreamLite2</string>
+    <string name="about_link_github_issues">問題回報 / Issue（前往 GitHub Issues）</string>
     <string name="about_link_dreamlite2_hf">官方 DreamLite2 Hugging Face</string>
     <string name="about_thanks_title">特別感謝 (Acknowledgements)</string>
     <string name="about_thanks_desc">特別感謝 ByteDance 訓練並開源 DreamLite2 模型。</string>

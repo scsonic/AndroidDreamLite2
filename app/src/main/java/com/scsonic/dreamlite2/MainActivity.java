@@ -319,6 +319,7 @@ public class MainActivity extends AppCompatActivity {
 
         findViewById(R.id.rowAsftLink).setOnClickListener(v -> openUrl("https://huggingface.co/evankuo/ASFT/tree/main"));
         findViewById(R.id.rowGithubLink).setOnClickListener(v -> openUrl("https://github.com/scsonic/AndroidDreamLite2"));
+        findViewById(R.id.rowGithubIssuesLink).setOnClickListener(v -> openUrl("https://github.com/scsonic/AndroidDreamLite2/issues"));
         findViewById(R.id.rowDreamLite2HfLink).setOnClickListener(v -> openUrl("https://huggingface.co/ByteDance/DreamLite2"));
 
         btnDownloadModels.setOnClickListener(v -> startDownloadModels());
