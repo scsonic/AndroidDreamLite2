@@ -3,7 +3,6 @@ package com.scsonic.dreamlite2;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ContentValues;
-import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -13,6 +12,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.view.Gravity;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
@@ -36,13 +36,14 @@ import androidx.core.os.LocaleListCompat;
 
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.scsonic.dreamlite2.engine.DreamLite2Engine;
-import com.scsonic.dreamlite2.engine.DreamLite2Native;
 import com.scsonic.dreamlite2.engine.ModelDownloader;
 
 import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
@@ -96,20 +97,25 @@ public class MainActivity extends AppCompatActivity {
     };
 
     private final DreamLite2Engine engine = new DreamLite2Engine();
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService probeExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService dlExecutor = Executors.newSingleThreadExecutor();
     private final Random random = new Random();
+    private final SimpleDateFormat timeFmt = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US);
     private ModelDownloader downloader;
+    private QueueManager queueManager;
 
-    private View panelGenerate, panelModels, panelAbout, panelRefImages;
+    private BottomNavigationView bottomNav;
+    private View panelGenerate, panelQueue, panelModels, panelAbout, panelRefImages;
     private Button btnModeT2i, btnModeI2i, btnGenerate, btnCancel, btnSaveImage, btnSendToEdit;
     private Button btnDownloadModels, btnCancelDownload, btnOpenCanvasEditor;
+    private Button btnTogglePauseQueue, btnClearFinishedQueue;
     private EditText etPrompt, etSteps, etSeed, etDownloadUrl;
     private Spinner spResolution, spBackend, spLanguage;
     private ProgressBar progressGen, progressDownload;
     private TextView tvStatus, tvTopBackendBadge, tvModelDir, tvModelFilesStatus, tvDownloadStatus, tvHardwareInfo;
+    private TextView tvQueueState, tvQueueEmpty;
     private ImageView ivOutput;
-    private LinearLayout refSlotsRow;
+    private LinearLayout refSlotsRow, queueListContainer;
 
     private boolean isI2iMode = false;
     private final Bitmap[] refBitmaps = new Bitmap[4];
@@ -132,13 +138,17 @@ public class MainActivity extends AppCompatActivity {
         bindViews();
         setupSpinners();
         setupRefSlots();
+        initQueueManager();
         setupListeners();
         refreshModelStatus();
+        refreshQueueUi();
         probeHardwareAsync();
     }
 
     private void bindViews() {
+        bottomNav = findViewById(R.id.bottomNav);
         panelGenerate = findViewById(R.id.panelGenerate);
+        panelQueue = findViewById(R.id.panelQueue);
         panelModels = findViewById(R.id.panelModels);
         panelAbout = findViewById(R.id.panelAbout);
         panelRefImages = findViewById(R.id.panelRefImages);
@@ -152,10 +162,12 @@ public class MainActivity extends AppCompatActivity {
         btnOpenCanvasEditor = findViewById(R.id.btnOpenCanvasEditor);
         btnDownloadModels = findViewById(R.id.btnDownloadModels);
         btnCancelDownload = findViewById(R.id.btnCancelDownload);
+        btnTogglePauseQueue = findViewById(R.id.btnTogglePauseQueue);
+        btnClearFinishedQueue = findViewById(R.id.btnClearFinishedQueue);
 
         etPrompt = findViewById(R.id.etPrompt);
         etSteps = findViewById(R.id.etSteps);
-        etSeed = findViewById(R.id.etSeed);
+        etSeed = findViewById(R.id.etSeed); // Empty by default = Random!
         etDownloadUrl = findViewById(R.id.etDownloadUrl);
         etDownloadUrl.setText(ModelDownloader.DEFAULT_BASE_URL);
 
@@ -171,10 +183,38 @@ public class MainActivity extends AppCompatActivity {
         tvModelFilesStatus = findViewById(R.id.tvModelFilesStatus);
         tvDownloadStatus = findViewById(R.id.tvDownloadStatus);
         tvHardwareInfo = findViewById(R.id.tvHardwareInfo);
+        tvQueueState = findViewById(R.id.tvQueueState);
+        tvQueueEmpty = findViewById(R.id.tvQueueEmpty);
         ivOutput = findViewById(R.id.ivOutput);
         refSlotsRow = findViewById(R.id.refSlotsRow);
+        queueListContainer = findViewById(R.id.queueListContainer);
 
         tvModelDir.setText(getModelDir().getAbsolutePath());
+    }
+
+    private void initQueueManager() {
+        queueManager = new QueueManager(this, engine, getModelDir(), getQnnLibDir(), new QueueManager.Listener() {
+            @Override
+            public void onQueueUpdated() {
+                runOnUiThread(MainActivity.this::refreshQueueUi);
+            }
+
+            @Override
+            public void onJobCompleted(QueueJob job, Bitmap outputBitmap) {
+                runOnUiThread(() -> {
+                    lastOutputBitmap = outputBitmap;
+                    ivOutput.setImageBitmap(outputBitmap);
+                    btnSaveImage.setEnabled(true);
+                    btnSendToEdit.setEnabled(true);
+                    tvTopBackendBadge.setText(job.backendName);
+                    tvStatus.setText(String.format(Locale.US,
+                            "Done (%.2fs) | Seed %d | TE %.2fs | DiT %.2fs | VAE %.2fs | %s",
+                            job.totalMs / 1000.0, job.seed, job.teMs / 1000.0, job.ditMs / 1000.0,
+                            job.vaeMs / 1000.0, job.backendName));
+                    refreshQueueUi();
+                });
+            }
+        });
     }
 
     private void setupSpinners() {
@@ -264,21 +304,22 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void setupListeners() {
-        BottomNavigationView nav = findViewById(R.id.bottomNav);
-        nav.setOnItemSelectedListener(item -> {
+        bottomNav.setOnItemSelectedListener(item -> {
             int id = item.getItemId();
             panelGenerate.setVisibility(id == R.id.nav_generate ? View.VISIBLE : View.GONE);
+            panelQueue.setVisibility(id == R.id.nav_queue ? View.VISIBLE : View.GONE);
             panelModels.setVisibility(id == R.id.nav_models ? View.VISIBLE : View.GONE);
             panelAbout.setVisibility(id == R.id.nav_about ? View.VISIBLE : View.GONE);
             if (id == R.id.nav_models) refreshModelStatus();
+            if (id == R.id.nav_queue) refreshQueueUi();
             return true;
         });
 
         btnModeT2i.setOnClickListener(v -> setModeI2i(false));
         btnModeI2i.setOnClickListener(v -> setModeI2i(true));
 
-        findViewById(R.id.btnRandomSeed).setOnClickListener(v ->
-                etSeed.setText(String.valueOf(Math.abs(random.nextInt(999999999)))));
+        // Clicking Random clears seed back to Random mode (empty = auto random each enqueue)
+        findViewById(R.id.btnRandomSeed).setOnClickListener(v -> etSeed.setText(""));
 
         btnOpenCanvasEditor.setOnClickListener(v -> {
             if (refBitmaps[0] == null) {
@@ -289,9 +330,9 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        btnGenerate.setOnClickListener(v -> startGeneration());
-        btnCancel.setOnClickListener(v -> engine.cancel());
-        btnSaveImage.setOnClickListener(v -> saveOutputToGallery());
+        btnGenerate.setOnClickListener(v -> enqueueGeneration());
+        btnCancel.setOnClickListener(v -> queueManager.cancelRunning());
+        btnSaveImage.setOnClickListener(v -> saveBitmapToGallery(lastOutputBitmap));
         btnSendToEdit.setOnClickListener(v -> {
             if (lastOutputBitmap != null) {
                 refBitmaps[0] = lastOutputBitmap.copy(Bitmap.Config.ARGB_8888, false);
@@ -300,6 +341,9 @@ public class MainActivity extends AppCompatActivity {
                 openInteractiveCanvasDialog(refBitmaps[0]);
             }
         });
+
+        btnTogglePauseQueue.setOnClickListener(v -> queueManager.setPaused(!queueManager.isPaused()));
+        btnClearFinishedQueue.setOnClickListener(v -> queueManager.clearFinished());
 
         btnDownloadModels.setOnClickListener(v -> startDownloadModels());
         btnCancelDownload.setOnClickListener(v -> {
@@ -314,6 +358,208 @@ public class MainActivity extends AppCompatActivity {
         panelRefImages.setVisibility(i2i ? View.VISIBLE : View.GONE);
         btnModeT2i.setBackgroundTintList(getColorStateList(i2i ? R.color.surface_elevated : R.color.accent_primary));
         btnModeI2i.setBackgroundTintList(getColorStateList(i2i ? R.color.accent_primary : R.color.surface_elevated));
+    }
+
+    private void enqueueGeneration() {
+        File modelDir = getModelDir();
+        if (!DreamLite2Engine.areModelsReady(modelDir)) {
+            Toast.makeText(this, R.string.models_not_ready_msg, Toast.LENGTH_LONG).show();
+            return;
+        }
+        String prompt = etPrompt.getText().toString().trim();
+        if (prompt.isEmpty()) {
+            Toast.makeText(this, R.string.prompt_hint, Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        int resIdx = spResolution.getSelectedItemPosition();
+        int width = RESOLUTIONS[resIdx][0];
+        int height = RESOLUTIONS[resIdx][1];
+        int backendId = spBackend.getSelectedItemPosition();
+        int steps = 4;
+        try { steps = Math.max(1, Math.min(50, Integer.parseInt(etSteps.getText().toString().trim()))); } catch (Exception ignored) {}
+
+        // Seed defaults to Random when empty; uses user's manual number if typed
+        String seedText = etSeed.getText().toString().trim();
+        long seed;
+        if (seedText.isEmpty()) {
+            seed = 1L + Math.abs(random.nextInt(999_999_999));
+        } else {
+            try {
+                seed = Long.parseLong(seedText);
+            } catch (Exception e) {
+                seed = 1L + Math.abs(random.nextInt(999_999_999));
+            }
+        }
+
+        List<Bitmap> refs = new ArrayList<>();
+        if (isI2iMode) {
+            for (Bitmap b : refBitmaps) {
+                if (b != null) refs.add(b);
+            }
+        }
+
+        QueueJob job = queueManager.enqueue(isI2iMode, prompt, width, height, steps, seed, backendId, refs);
+        int pending = queueManager.getPendingCount();
+        Toast.makeText(this, getString(R.string.queue_added_toast, job.seed, pending), Toast.LENGTH_SHORT).show();
+        refreshQueueUi();
+    }
+
+    private void refreshQueueUi() {
+        boolean paused = queueManager.isPaused();
+        tvQueueState.setText(paused ? R.string.queue_status_paused : R.string.queue_status_running);
+        tvQueueState.setTextColor(getColor(paused ? R.color.accent_danger : R.color.accent_secondary));
+        btnTogglePauseQueue.setText(paused ? R.string.btn_resume_queue : R.string.btn_pause_queue);
+        btnTogglePauseQueue.setBackgroundTintList(getColorStateList(paused ? R.color.accent_secondary : R.color.accent_primary));
+
+        List<QueueJob> jobs = queueManager.getJobsSnapshot();
+        int pending = queueManager.getPendingCount();
+        String badge = pending > 0 ? ("Queue: " + pending) : "ASFT Streaming";
+        if (paused && pending > 0) badge += " (Paused)";
+        tvTopBackendBadge.setText(badge);
+
+        // Update Generate tab live status if a job is actively running
+        QueueJob running = null;
+        for (QueueJob j : jobs) {
+            if (QueueJob.STATUS_RUNNING.equals(j.status)) { running = j; break; }
+        }
+        if (running != null) {
+            btnCancel.setVisibility(View.VISIBLE);
+            progressGen.setVisibility(View.VISIBLE);
+            progressGen.setIndeterminate(true);
+            tvStatus.setText(running.progressText.isEmpty() ? getString(R.string.status_loading) : running.progressText);
+        } else {
+            btnCancel.setVisibility(View.GONE);
+            progressGen.setVisibility(View.GONE);
+            if (paused && pending > 0) {
+                tvStatus.setText(getString(R.string.queue_status_paused) + " (" + pending + ")");
+            }
+        }
+
+        // Render Queue tab cards
+        tvQueueEmpty.setVisibility(jobs.isEmpty() ? View.VISIBLE : View.GONE);
+        queueListContainer.removeAllViews();
+        LayoutInflater inflater = LayoutInflater.from(this);
+        for (QueueJob job : jobs) {
+            View card = inflater.inflate(R.layout.item_queue_job, queueListContainer, false);
+            ImageView ivThumb = card.findViewById(R.id.ivJobThumb);
+            TextView tvStat = card.findViewById(R.id.tvJobStatus);
+            TextView tvMode = card.findViewById(R.id.tvJobMode);
+            TextView tvTime = card.findViewById(R.id.tvJobTime);
+            TextView tvPrompt = card.findViewById(R.id.tvJobPrompt);
+            TextView tvMeta = card.findViewById(R.id.tvJobMeta);
+            TextView tvTiming = card.findViewById(R.id.tvJobTiming);
+            Button btnEdit = card.findViewById(R.id.btnJobEdit);
+            Button btnSave = card.findViewById(R.id.btnJobSave);
+            Button btnDel = card.findViewById(R.id.btnJobDelete);
+
+            tvStat.setText(job.status);
+            if (QueueJob.STATUS_DONE.equals(job.status)) {
+                tvStat.setTextColor(getColor(R.color.accent_secondary));
+            } else if (QueueJob.STATUS_RUNNING.equals(job.status)) {
+                tvStat.setTextColor(getColor(R.color.accent_primary));
+            } else if (QueueJob.STATUS_FAILED.equals(job.status) || QueueJob.STATUS_CANCELLED.equals(job.status)) {
+                tvStat.setTextColor(getColor(R.color.accent_danger));
+            } else {
+                tvStat.setTextColor(getColor(R.color.text_secondary));
+            }
+
+            String modeStr = job.isI2i ? ("I2I (" + job.refPaths.size() + " ref)") : "T2I";
+            tvMode.setText(modeStr);
+            tvTime.setText(job.createdAtMs > 0 ? timeFmt.format(new Date(job.createdAtMs)) : "");
+            tvPrompt.setText(job.prompt);
+            tvMeta.setText(String.format(Locale.US, "%dx%d | Steps %d | Seed %d | %s",
+                    job.width, job.height, job.steps, job.seed,
+                    job.backendName.isEmpty() ? BACKEND_LABELS[Math.max(0, Math.min(job.backendId, BACKEND_LABELS.length - 1))] : job.backendName));
+
+            if (QueueJob.STATUS_RUNNING.equals(job.status)) {
+                tvTiming.setText(job.progressText);
+            } else if (job.totalMs > 0) {
+                tvTiming.setText(String.format(Locale.US, "Total %.2fs (TE %.1fs | DiT %.1fs | VAE %.1fs)",
+                        job.totalMs / 1000.0, job.teMs / 1000.0, job.ditMs / 1000.0, job.vaeMs / 1000.0));
+            } else {
+                tvTiming.setText("");
+            }
+
+            boolean hasOut = !job.outputPath.isEmpty() && new File(job.outputPath).exists();
+            btnSave.setVisibility(hasOut ? View.VISIBLE : View.GONE);
+            if (hasOut) {
+                Bitmap thumb = decodeSampledBitmap(job.outputPath, 160, 160);
+                if (thumb != null) ivThumb.setImageBitmap(thumb);
+                ivThumb.setOnClickListener(v -> {
+                    Bitmap full = BitmapFactory.decodeFile(job.outputPath);
+                    if (full != null) {
+                        lastOutputBitmap = full;
+                        ivOutput.setImageBitmap(full);
+                        btnSaveImage.setEnabled(true);
+                        btnSendToEdit.setEnabled(true);
+                        bottomNav.setSelectedItemId(R.id.nav_generate);
+                    }
+                });
+                btnSave.setOnClickListener(v -> {
+                    Bitmap full = BitmapFactory.decodeFile(job.outputPath);
+                    saveBitmapToGallery(full);
+                });
+            } else if (job.isI2i && !job.refPaths.isEmpty() && new File(job.refPaths.get(0)).exists()) {
+                Bitmap thumb = decodeSampledBitmap(job.refPaths.get(0), 160, 160);
+                if (thumb != null) ivThumb.setImageBitmap(thumb);
+            }
+
+            btnEdit.setOnClickListener(v -> restoreJobForEditing(job));
+            btnDel.setOnClickListener(v -> queueManager.deleteJob(job.id));
+
+            queueListContainer.addView(card);
+        }
+    }
+
+    private void restoreJobForEditing(QueueJob job) {
+        // Restore mode (T2I vs I2I/Edit), Prompt, Resolution, Steps, Seed, Backend, and saved Ref images!
+        setModeI2i(job.isI2i);
+        etPrompt.setText(job.prompt);
+        etSteps.setText(String.valueOf(job.steps));
+        etSeed.setText(String.valueOf(job.seed));
+
+        for (int i = 0; i < RESOLUTIONS.length; i++) {
+            if (RESOLUTIONS[i][0] == job.width && RESOLUTIONS[i][1] == job.height) {
+                spResolution.setSelection(i);
+                break;
+            }
+        }
+        if (job.backendId >= 0 && job.backendId < BACKEND_LABELS.length) {
+            spBackend.setSelection(job.backendId);
+        }
+
+        // Clear & restore reference images if I2I
+        for (int i = 0; i < 4; i++) {
+            refBitmaps[i] = null;
+            refThumbViews[i].setImageBitmap(null);
+        }
+        if (job.isI2i) {
+            for (int i = 0; i < Math.min(job.refPaths.size(), 4); i++) {
+                Bitmap b = BitmapFactory.decodeFile(job.refPaths.get(i));
+                if (b != null) {
+                    refBitmaps[i] = b;
+                    refThumbViews[i].setImageBitmap(b);
+                }
+            }
+        }
+
+        bottomNav.setSelectedItemId(R.id.nav_generate);
+        String targetMode = job.isI2i ? getString(R.string.mode_i2i) : getString(R.string.mode_t2i);
+        Toast.makeText(this, getString(R.string.queue_restored_toast, targetMode), Toast.LENGTH_SHORT).show();
+    }
+
+    private Bitmap decodeSampledBitmap(String path, int reqW, int reqH) {
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(path, opts);
+        int inSample = 1;
+        while ((opts.outWidth / inSample) > reqW * 2 && (opts.outHeight / inSample) > reqH * 2) {
+            inSample *= 2;
+        }
+        opts.inJustDecodeBounds = false;
+        opts.inSampleSize = inSample;
+        return BitmapFactory.decodeFile(path, opts);
     }
 
     private void onImagePicked(Uri uri) {
@@ -338,7 +584,7 @@ public class MainActivity extends AppCompatActivity {
         Button btnBox = dialog.findViewById(R.id.btnToolBox);
         Button btnUndo = dialog.findViewById(R.id.btnCanvasUndo);
         Button btnClear = dialog.findViewById(R.id.btnCanvasClear);
-        Button btnCancel = dialog.findViewById(R.id.btnCanvasCancel);
+        Button btnCancelDlg = dialog.findViewById(R.id.btnCanvasCancel);
         Button btnApply = dialog.findViewById(R.id.btnCanvasApply);
         SeekBar seekStroke = dialog.findViewById(R.id.seekStrokeWidth);
         LinearLayout swatchRow = dialog.findViewById(R.id.colorSwatchRow);
@@ -348,7 +594,6 @@ public class MainActivity extends AppCompatActivity {
         canvas.setBaseBitmap(sourceBitmap);
         canvas.setColor(COLOR_VALUES[0], COLOR_KEYS_EN[0]);
 
-        // Populate color swatches
         final View[] swatchViews = new View[COLOR_VALUES.length];
         for (int i = 0; i < COLOR_VALUES.length; i++) {
             final int idx = i;
@@ -389,7 +634,6 @@ public class MainActivity extends AppCompatActivity {
             @Override public void onStopTrackingTouch(SeekBar sb) {}
         });
 
-        // Box mode callback: prompt the user what this colored box should do and auto-append to Prompt!
         canvas.setOnBoxDrawnListener((colorKeyEn, colorInt) -> {
             String displayColor = colorKeyEn;
             for (int i = 0; i < COLOR_KEYS_EN.length; i++) {
@@ -420,7 +664,7 @@ public class MainActivity extends AppCompatActivity {
 
         btnUndo.setOnClickListener(v -> canvas.undo());
         btnClear.setOnClickListener(v -> canvas.clearAll());
-        btnCancel.setOnClickListener(v -> dialog.dismiss());
+        btnCancelDlg.setOnClickListener(v -> dialog.dismiss());
         btnApply.setOnClickListener(v -> {
             Bitmap composited = canvas.renderCompositeBitmap();
             if (composited != null) {
@@ -444,7 +688,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void probeHardwareAsync() {
-        executor.execute(() -> {
+        probeExecutor.execute(() -> {
             DreamLite2Engine.DeviceInfo info = DreamLite2Engine.detectDevice(getQnnLibDir());
             runOnUiThread(() -> {
                 StringBuilder sb = new StringBuilder();
@@ -521,84 +765,8 @@ public class MainActivity extends AppCompatActivity {
         Toast.makeText(this, "Deleted local ASFT files", Toast.LENGTH_SHORT).show();
     }
 
-    private void startGeneration() {
-        File modelDir = getModelDir();
-        if (!DreamLite2Engine.areModelsReady(modelDir)) {
-            Toast.makeText(this, R.string.models_not_ready_msg, Toast.LENGTH_LONG).show();
-            return;
-        }
-        String prompt = etPrompt.getText().toString().trim();
-        if (prompt.isEmpty()) {
-            Toast.makeText(this, R.string.prompt_hint, Toast.LENGTH_SHORT).show();
-            return;
-        }
-
-        int resIdx = spResolution.getSelectedItemPosition();
-        int width = RESOLUTIONS[resIdx][0];
-        int height = RESOLUTIONS[resIdx][1];
-        int backendId = spBackend.getSelectedItemPosition();
-        int steps = 4;
-        long seed = 42;
-        try { steps = Math.max(1, Math.min(50, Integer.parseInt(etSteps.getText().toString().trim()))); } catch (Exception ignored) {}
-        try { seed = Long.parseLong(etSeed.getText().toString().trim()); } catch (Exception ignored) {}
-
-        List<Bitmap> refs = new ArrayList<>();
-        if (isI2iMode) {
-            for (Bitmap b : refBitmaps) {
-                if (b != null) refs.add(b);
-            }
-        }
-
-        btnGenerate.setEnabled(false);
-        btnCancel.setVisibility(View.VISIBLE);
-        progressGen.setVisibility(View.VISIBLE);
-        progressGen.setProgress(0);
-        tvStatus.setText(R.string.status_loading);
-
-        final int fSteps = steps;
-        final long fSeed = seed;
-        executor.execute(() -> {
-            if (!engine.load(modelDir, backendId, getQnnLibDir(), 0)) {
-                runOnUiThread(() -> {
-                    tvStatus.setText(R.string.status_failed);
-                    btnGenerate.setEnabled(true);
-                    btnCancel.setVisibility(View.GONE);
-                });
-                return;
-            }
-            String activeBe = engine.getActiveBackendName();
-            runOnUiThread(() -> tvTopBackendBadge.setText(activeBe));
-
-            DreamLite2Engine.GenerationResult res = engine.generate(
-                    prompt, width, height, fSteps, fSeed, refs,
-                    (stage, cur, tot) -> runOnUiThread(() -> {
-                        int pct = tot > 0 ? (cur * 100 / tot) : 0;
-                        progressGen.setProgress(pct);
-                        tvStatus.setText(String.format(Locale.US, "[%s] %s %d/%d", activeBe, stage, cur, tot));
-                    }));
-
-            runOnUiThread(() -> {
-                btnGenerate.setEnabled(true);
-                btnCancel.setVisibility(View.GONE);
-                progressGen.setVisibility(View.GONE);
-                if (res != null && res.bitmap != null) {
-                    lastOutputBitmap = res.bitmap;
-                    ivOutput.setImageBitmap(res.bitmap);
-                    btnSaveImage.setEnabled(true);
-                    btnSendToEdit.setEnabled(true);
-                    tvStatus.setText(String.format(Locale.US,
-                            "Done (%.2fs) | TE %.2fs | DiT %.2fs | VAE %.2fs | %s",
-                            res.totalMs / 1000.0, res.teMs / 1000.0, res.ditMs / 1000.0,
-                            (res.vaeEncMs + res.vaeDecMs) / 1000.0, res.backendName));
-                } else {
-                    tvStatus.setText(R.string.status_failed);
-                }
-            });
-        });
-    }
-
-    private void saveOutputToGallery() {
-        if (lastOutputBitmap == null) return;
+    private void saveBitmapToGallery(Bitmap bmp) {
+        if (bmp == null) return;
         String filename = "DreamLite2_" + System.currentTimeMillis() + ".png";
         try {
             ContentValues cv = new ContentValues();
@@ -610,7 +778,7 @@ public class MainActivity extends AppCompatActivity {
             Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
             if (uri != null) {
                 try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-                    lastOutputBitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
                 }
                 Toast.makeText(this, getString(R.string.saved_to_gallery, filename), Toast.LENGTH_LONG).show();
             }
@@ -622,8 +790,9 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (queueManager != null) queueManager.shutdown();
         engine.unload();
-        executor.shutdownNow();
+        probeExecutor.shutdownNow();
         dlExecutor.shutdownNow();
     }
 }

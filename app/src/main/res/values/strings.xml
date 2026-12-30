@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">DreamLite2 ASFT</string>
     <string name="tab_generate">Generate</string>
+    <string name="tab_queue">Queue</string>
     <string name="tab_models">Models</string>
     <string name="tab_about">About</string>
 
@@ -14,12 +15,25 @@
     <string name="resolution_label">Resolution</string>
     <string name="steps_label">Steps</string>
     <string name="seed_label">Seed</string>
+    <string name="seed_hint_random">Random (or type number)</string>
     <string name="backend_label">Backend</string>
     <string name="btn_random">Random</string>
-    <string name="btn_generate">Generate</string>
+    <string name="btn_generate">Add to Queue / Generate</string>
     <string name="btn_cancel">Cancel</string>
     <string name="btn_save">Save PNG</string>
     <string name="btn_send_to_edit">Send to Edit</string>
+
+    <string name="queue_title">Generation Queue</string>
+    <string name="queue_status_running">Auto-Run: Active</string>
+    <string name="queue_status_paused">Queue Paused (Jobs will wait)</string>
+    <string name="btn_pause_queue">Pause Queue</string>
+    <string name="btn_resume_queue">Resume Queue</string>
+    <string name="btn_clear_done">Clear Done</string>
+    <string name="btn_queue_edit">Edit</string>
+    <string name="btn_delete">Delete</string>
+    <string name="queue_empty">Queue is empty. Tap Generate to add jobs!</string>
+    <string name="queue_added_toast">Added to Queue (Seed: %1$d) — %2$d pending</string>
+    <string name="queue_restored_toast">Restored job to %1$s for editing</string>
 
     <string name="ref_images_title">Reference Images (Up to 4)</string>
     <string name="ref_slot_prefix">Ref</string>

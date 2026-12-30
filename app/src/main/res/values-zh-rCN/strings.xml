@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">DreamLite2 ASFT</string>
     <string name="tab_generate">生成</string>
+    <string name="tab_queue">Queue</string>
     <string name="tab_models">模型下载</string>
     <string name="tab_about">About</string>
 
@@ -14,12 +15,25 @@
     <string name="resolution_label">Resolution</string>
     <string name="steps_label">Steps</string>
     <string name="seed_label">Seed</string>
+    <string name="seed_hint_random">Random（留空即随机，或输入数字）</string>
     <string name="backend_label">Backend</string>
-    <string name="btn_random">随机</string>
-    <string name="btn_generate">开始生成</string>
-    <string name="btn_cancel">取消</string>
+    <string name="btn_random">Random</string>
+    <string name="btn_generate">加入 Queue 并生成</string>
+    <string name="btn_cancel">取消当前</string>
     <string name="btn_save">保存 PNG</string>
     <string name="btn_send_to_edit">送去编辑</string>
+
+    <string name="queue_title">生成 Queue 队列</string>
+    <string name="queue_status_running">自动计算中 (Auto-Run)</string>
+    <string name="queue_status_paused">已暂停 (Paused — 新任务将排队等待)</string>
+    <string name="btn_pause_queue">暂停 Queue</string>
+    <string name="btn_resume_queue">继续执行</string>
+    <string name="btn_clear_done">清除已完成</string>
+    <string name="btn_queue_edit">Edit</string>
+    <string name="btn_delete">删除</string>
+    <string name="queue_empty">当前 Queue 是空的，点击「加入 Queue 并生成」即可批量排程！</string>
+    <string name="queue_added_toast">已加入 Queue (Seed: %1$d) — 当前待算 %2$d 笔</string>
+    <string name="queue_restored_toast">已带回 %1$s 页面供编辑</string>
 
     <string name="ref_images_title">参考图（最多 4 张）</string>
     <string name="ref_slot_prefix">Ref</string>
