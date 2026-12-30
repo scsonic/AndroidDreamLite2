@@ -108,12 +108,12 @@ public class MainActivity extends AppCompatActivity {
     private View panelGenerate, panelQueue, panelModels, panelAbout, panelRefImages;
     private Button btnModeT2i, btnModeI2i, btnGenerate, btnCancel, btnSaveImage, btnSendToEdit;
     private Button btnDownloadModels, btnCancelDownload, btnOpenCanvasEditor;
-    private Button btnTogglePauseQueue, btnClearFinishedQueue;
+    private Button btnTogglePauseQueue, btnClearFinishedQueue, btnRunBenchmark;
     private EditText etPrompt, etSteps, etSeed, etDownloadUrl;
     private Spinner spResolution, spBackend, spLanguage;
     private ProgressBar progressGen, progressDownload;
     private TextView tvStatus, tvTopBackendBadge, tvModelDir, tvModelFilesStatus, tvDownloadStatus, tvHardwareInfo;
-    private TextView tvQueueState, tvQueueEmpty;
+    private TextView tvQueueState, tvQueueEmpty, tvBenchmarkResult;
     private ImageView ivOutput;
     private LinearLayout refSlotsRow, queueListContainer;
 
@@ -164,6 +164,7 @@ public class MainActivity extends AppCompatActivity {
         btnCancelDownload = findViewById(R.id.btnCancelDownload);
         btnTogglePauseQueue = findViewById(R.id.btnTogglePauseQueue);
         btnClearFinishedQueue = findViewById(R.id.btnClearFinishedQueue);
+        btnRunBenchmark = findViewById(R.id.btnRunBenchmark);
 
         etPrompt = findViewById(R.id.etPrompt);
         etSteps = findViewById(R.id.etSteps);
@@ -185,6 +186,7 @@ public class MainActivity extends AppCompatActivity {
         tvHardwareInfo = findViewById(R.id.tvHardwareInfo);
         tvQueueState = findViewById(R.id.tvQueueState);
         tvQueueEmpty = findViewById(R.id.tvQueueEmpty);
+        tvBenchmarkResult = findViewById(R.id.tvBenchmarkResult);
         ivOutput = findViewById(R.id.ivOutput);
         refSlotsRow = findViewById(R.id.refSlotsRow);
         queueListContainer = findViewById(R.id.queueListContainer);
@@ -344,6 +346,7 @@ public class MainActivity extends AppCompatActivity {
 
         btnTogglePauseQueue.setOnClickListener(v -> queueManager.setPaused(!queueManager.isPaused()));
         btnClearFinishedQueue.setOnClickListener(v -> queueManager.clearFinished());
+        btnRunBenchmark.setOnClickListener(v -> runGemmBenchmarkAsync());
 
         btnDownloadModels.setOnClickListener(v -> startDownloadModels());
         btnCancelDownload.setOnClickListener(v -> {
@@ -685,6 +688,18 @@ public class MainActivity extends AppCompatActivity {
 
     private String getQnnLibDir() {
         return getApplicationInfo().nativeLibraryDir;
+    }
+
+    private void runGemmBenchmarkAsync() {
+        btnRunBenchmark.setEnabled(false);
+        tvBenchmarkResult.setText(R.string.bench_running);
+        probeExecutor.execute(() -> {
+            String report = DreamLite2Engine.runGemmBenchmark(getQnnLibDir());
+            runOnUiThread(() -> {
+                tvBenchmarkResult.setText(report);
+                btnRunBenchmark.setEnabled(true);
+            });
+        });
     }
 
     private void probeHardwareAsync() {

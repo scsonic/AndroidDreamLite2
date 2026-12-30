@@ -2,6 +2,7 @@
 #include <android/log.h>
 
 #include "engine/dl2_pipeline.h"
+#include "engine/gemm_bench.h"
 
 #include <memory>
 #include <mutex>
@@ -41,6 +42,14 @@ Java_com_scsonic_dreamlite2_engine_DreamLite2Native_nativeDetectDevice(
                       info.opencl_device + "|" +
                       info.vulkan_device;
     return env->NewStringUTF(res.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_scsonic_dreamlite2_engine_DreamLite2Native_nativeRunGemmBenchmark(
+        JNIEnv* env, jclass, jstring jQnnDir, jint M, jint N, jint K) {
+    std::string qnnDir = jstrToStd(env, jQnnDir);
+    std::string report = dl2::runBackendGemmBenchmark(qnnDir, (int)M, (int)N, (int)K);
+    return env->NewStringUTF(report.c_str());
 }
 
 JNIEXPORT jboolean JNICALL

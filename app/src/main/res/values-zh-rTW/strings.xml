@@ -77,6 +77,10 @@
     <string name="about_title">About DreamLite2 ASFT</string>
     <string name="about_language_label">介面語言 (Language)</string>
     <string name="about_hardware_title">硬體與推論 Backend</string>
+    <string name="about_bench_title">GEMM Benchmark（CPU / OpenCL / Vulkan / NPU）</string>
+    <string name="btn_run_benchmark">執行 GEMM Benchmark</string>
+    <string name="bench_running">正在實測 CPU / OpenCL / Vulkan / QNN NPU 的 W16A16 GEMM 效能…</string>
+    <string name="bench_idle">點擊「執行 GEMM Benchmark」實測各 Backend 的 GFLOPS 與延遲。</string>
     <string name="about_arch_title">架構與 Layer Streaming</string>
     <string name="about_arch_desc">• DiT: DreamLite2-mobile 0.39B Hybrid DiT（20 層：2 Full + 16 RoPE Linear + 2 Full，4-step CFG-free，W16A16 ASFT Streaming）\n• Text Encoder: Qwen3.5-0.8B 純文字（24 層：18 GatedDeltaNet + 6 Full，W8A16 Q8_0 ASFT Streaming，pread 查表）\n• VAE: TAEF2 Tiny VAE（32-ch latent，FP16 ASFT）\n• Backends: CPU (ARM64 NEON)、GPU (OpenCL / Vulkan)、Qualcomm NPU (QNN HTP)</string>
     <string name="about_license_title">授權與致謝 (Licenses)</string>

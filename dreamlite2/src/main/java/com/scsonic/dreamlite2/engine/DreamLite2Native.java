@@ -17,6 +17,8 @@ public final class DreamLite2Native {
 
     public static native String nativeDetectDevice(String qnnLibDir);
 
+    public static native String nativeRunGemmBenchmark(String qnnLibDir, int M, int N, int K);
+
     public static native boolean nativeLoad(String modelDir, int backendId, String qnnLibDir, int numThreads);
 
     public static native void nativeUnload();

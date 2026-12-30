@@ -10,6 +10,7 @@ add_library(dreamlite2_jni SHARED
     engine/qwen35_te.cpp
     engine/dl2_dit_engine.cpp
     engine/taef2_vae.cpp
+    engine/gemm_bench.cpp
     engine/dl2_pipeline.cpp)
 
 target_include_directories(dreamlite2_jni PRIVATE
