@@ -4,6 +4,7 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -12,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.Menu;
@@ -114,6 +116,18 @@ public class MainActivity extends AppCompatActivity {
             R.string.color_red, R.string.color_blue, R.string.color_green, R.string.color_yellow,
             R.string.color_purple, R.string.color_orange, R.string.color_white, R.string.color_black
     };
+
+    private static final String PREFS_NAME = "dreamlite2_prefs";
+    private static final String KEY_CUSTOM_RES = "custom_resolutions";
+    private static final int MIN_RES_SIDE = 256;
+    private static final int MAX_RES_SIDE = 2048;
+    private static final long MAX_RES_PIXELS = 1536L * 1024L; // 1.57 MP
+
+    private final List<int[]> resolutionList = new ArrayList<>();
+    private final List<String> resolutionLabels = new ArrayList<>();
+    private ArrayAdapter<String> resAdapter;
+    private int lastSelectedResPos = 2; // Default 1024x1024
+    private boolean suppressResListener = false;
 
     private final DreamLite2Engine engine = new DreamLite2Engine();
     private final ExecutorService probeExecutor = Executors.newSingleThreadExecutor();
@@ -242,11 +256,39 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void setupSpinners() {
-        ArrayAdapter<String> resAdapter = new ArrayAdapter<>(
-                this, R.layout.spinner_item, RESOLUTION_LABELS);
+        resolutionList.clear();
+        resolutionLabels.clear();
+        for (int i = 0; i < RESOLUTIONS.length; i++) {
+            resolutionList.add(new int[]{RESOLUTIONS[i][0], RESOLUTIONS[i][1]});
+            resolutionLabels.add(RESOLUTION_LABELS[i]);
+        }
+        loadSavedCustomResolutions();
+        resolutionLabels.add(getString(R.string.res_custom_option));
+
+        resAdapter = new ArrayAdapter<>(
+                this, R.layout.spinner_item, resolutionLabels);
         resAdapter.setDropDownViewResource(R.layout.spinner_dropdown_item);
         spResolution.setAdapter(resAdapter);
-        spResolution.setSelection(2); // Default 1024x1024
+        suppressResListener = true;
+        lastSelectedResPos = 2; // Default 1024x1024
+        spResolution.setSelection(lastSelectedResPos);
+        spResolution.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (suppressResListener) {
+                    suppressResListener = false;
+                    return;
+                }
+                if (position == resolutionList.size()) {
+                    // User tapped "Custom..."
+                    showCustomResolutionDialog();
+                } else {
+                    lastSelectedResPos = position;
+                }
+            }
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {}
+        });
 
         ArrayAdapter<String> beAdapter = new ArrayAdapter<>(
                 this, R.layout.spinner_item, BACKEND_LABELS);
@@ -259,6 +301,126 @@ public class MainActivity extends AppCompatActivity {
         precAdapter.setDropDownViewResource(R.layout.spinner_dropdown_item);
         spPrecision.setAdapter(precAdapter);
         spPrecision.setSelection(0); // W16A16 default
+    }
+
+    private void loadSavedCustomResolutions() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String saved = prefs.getString(KEY_CUSTOM_RES, "");
+        if (saved == null || saved.trim().isEmpty()) return;
+        for (String entry : saved.split(",")) {
+            String[] parts = entry.trim().split("x");
+            if (parts.length == 2) {
+                try {
+                    int w = Integer.parseInt(parts[0]);
+                    int h = Integer.parseInt(parts[1]);
+                    if (w >= MIN_RES_SIDE && h >= MIN_RES_SIDE && findResolutionIndex(w, h) < 0) {
+                        resolutionList.add(new int[]{w, h});
+                        resolutionLabels.add(w + " × " + h + " (Custom)");
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private void saveCustomResolutions() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = RESOLUTIONS.length; i < resolutionList.size(); i++) {
+            if (sb.length() > 0) sb.append(",");
+            sb.append(resolutionList.get(i)[0]).append("x").append(resolutionList.get(i)[1]);
+        }
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putString(KEY_CUSTOM_RES, sb.toString())
+                .apply();
+    }
+
+    private int findResolutionIndex(int w, int h) {
+        for (int i = 0; i < resolutionList.size(); i++) {
+            if (resolutionList.get(i)[0] == w && resolutionList.get(i)[1] == h) return i;
+        }
+        return -1;
+    }
+
+    private int addOrSelectCustomResolution(int w, int h) {
+        int existing = findResolutionIndex(w, h);
+        if (existing >= 0) {
+            suppressResListener = true;
+            lastSelectedResPos = existing;
+            spResolution.setSelection(existing);
+            return existing;
+        }
+        int insertIdx = resolutionList.size();
+        resolutionList.add(new int[]{w, h});
+        resolutionLabels.add(insertIdx, w + " × " + h + " (Custom)");
+        saveCustomResolutions();
+        resAdapter.notifyDataSetChanged();
+        suppressResListener = true;
+        lastSelectedResPos = insertIdx;
+        spResolution.setSelection(insertIdx);
+        return insertIdx;
+    }
+
+    private void showCustomResolutionDialog() {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(48, 24, 48, 12);
+
+        TextView tvLimits = new TextView(this);
+        tvLimits.setText(R.string.res_custom_dialog_limits);
+        tvLimits.setTextColor(getColor(R.color.text_secondary));
+        tvLimits.setTextSize(12f);
+        tvLimits.setLineSpacing(4f, 1f);
+        container.addView(tvLimits);
+
+        int[] cur = resolutionList.get(Math.max(0, Math.min(lastSelectedResPos, resolutionList.size() - 1)));
+
+        EditText etW = new EditText(this);
+        etW.setHint(R.string.res_custom_width_hint);
+        etW.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etW.setText(String.valueOf(cur[0]));
+        LinearLayout.LayoutParams lpW = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpW.setMargins(0, 20, 0, 8);
+        etW.setLayoutParams(lpW);
+        container.addView(etW);
+
+        EditText etH = new EditText(this);
+        etH.setHint(R.string.res_custom_height_hint);
+        etH.setInputType(InputType.TYPE_CLASS_NUMBER);
+        etH.setText(String.valueOf(cur[1]));
+        container.addView(etH);
+
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.res_custom_dialog_title)
+                .setView(container)
+                .setPositiveButton(R.string.btn_ok, (d, which) -> {
+                    int rawW = cur[0], rawH = cur[1];
+                    try { rawW = Integer.parseInt(etW.getText().toString().trim()); } catch (Exception ignored) {}
+                    try { rawH = Integer.parseInt(etH.getText().toString().trim()); } catch (Exception ignored) {}
+
+                    // Round to nearest multiple of 32 and clamp side to [256, 2048]
+                    int rw = Math.max(MIN_RES_SIDE, Math.min(MAX_RES_SIDE, ((rawW + 16) / 32) * 32));
+                    int rh = Math.max(MIN_RES_SIDE, Math.min(MAX_RES_SIDE, ((rawH + 16) / 32) * 32));
+
+                    // Enforce max total area (<= 1.57 MP) while keeping multiples of 32
+                    if ((long) rw * rh > MAX_RES_PIXELS) {
+                        double scale = Math.sqrt((double) MAX_RES_PIXELS / ((double) rw * rh));
+                        rw = Math.max(MIN_RES_SIDE, ((int) Math.floor((rw * scale) / 32.0)) * 32);
+                        rh = Math.max(MIN_RES_SIDE, ((int) Math.floor((rh * scale) / 32.0)) * 32);
+                    }
+
+                    addOrSelectCustomResolution(rw, rh);
+                    Toast.makeText(this, getString(R.string.res_custom_added, rw, rh), Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton(R.string.btn_cancel, (d, which) -> {
+                    suppressResListener = true;
+                    spResolution.setSelection(lastSelectedResPos);
+                })
+                .setOnCancelListener(d -> {
+                    suppressResListener = true;
+                    spResolution.setSelection(lastSelectedResPos);
+                })
+                .show();
     }
 
     private void setupLicensesList() {
@@ -458,8 +620,9 @@ public class MainActivity extends AppCompatActivity {
         }
 
         int resIdx = spResolution.getSelectedItemPosition();
-        int width = RESOLUTIONS[resIdx][0];
-        int height = RESOLUTIONS[resIdx][1];
+        if (resIdx < 0 || resIdx >= resolutionList.size()) resIdx = lastSelectedResPos;
+        int width = resolutionList.get(resIdx)[0];
+        int height = resolutionList.get(resIdx)[1];
         int backendId = spBackend.getSelectedItemPosition();
         int steps = 4;
         try { steps = Math.max(1, Math.min(50, Integer.parseInt(etSteps.getText().toString().trim()))); } catch (Exception ignored) {}
@@ -641,12 +804,7 @@ public class MainActivity extends AppCompatActivity {
         etSteps.setText(String.valueOf(job.steps));
         etSeed.setText(String.valueOf(job.seed));
 
-        for (int i = 0; i < RESOLUTIONS.length; i++) {
-            if (RESOLUTIONS[i][0] == job.width && RESOLUTIONS[i][1] == job.height) {
-                spResolution.setSelection(i);
-                break;
-            }
-        }
+        addOrSelectCustomResolution(job.width, job.height);
         if (job.backendId >= 0 && job.backendId < BACKEND_LABELS.length) {
             spBackend.setSelection(job.backendId);
         }

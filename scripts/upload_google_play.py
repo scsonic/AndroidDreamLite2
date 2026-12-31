@@ -160,6 +160,12 @@ def main():
                 upload_image(args.package, edit_id, lang, "icon", args.icon, token)
             if args.feature and os.path.exists(args.feature):
                 upload_image(args.package, edit_id, lang, "featureGraphic", args.feature, token)
+            if args.screenshots:
+                try:
+                    api_json(f"{base}/edits/{edit_id}/listings/{lang}/phoneScreenshots", token, method="DELETE")
+                    print(f"[Play] Cleared old {lang}/phoneScreenshots", flush=True)
+                except urllib.error.HTTPError:
+                    pass
             for sc in args.screenshots:
                 if os.path.exists(sc):
                     upload_image(args.package, edit_id, lang, "phoneScreenshots", sc, token)

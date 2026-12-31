@@ -78,7 +78,14 @@
     <string name="models_not_ready_msg">尚未找到 ASFT 模型文件，请先至「模型下载」页面下载，或以 adb push 放入本地模型目录。</string>
 
     <string name="about_title">About DreamLite2 ASFT</string>
+    <string name="about_app_intro">DreamLite2 ASFT 专注于 Android Edge 边缘计算，让 ByteDance DreamLite2 在手机上 100% 完全离线运行。无需联网、无需云服务器，完整保护隐私，直接在设备端完成文生图、图生图、四图合成与画线／画格子修图。</string>
     <string name="about_asft_banner">ASFT: Streaming loading 即使是 4GB RAM 手机也能运行</string>
+    <string name="res_custom_option">Custom（自定义分辨率）…</string>
+    <string name="res_custom_dialog_title">自定义分辨率 (Custom Resolution)</string>
+    <string name="res_custom_dialog_limits">• 长宽会自动四舍五入为最接近的 32 的倍数（VAE 8× · DiT 4×）\n• 单边范围：256 – 2048 px（支持超宽／超长比例，例如 2048×256、2048×512）\n• 总像素上限：≤ 1.57 MP（如 1536×1024、2048×768；最佳画质 ≤ 1024×1024）</string>
+    <string name="res_custom_width_hint">宽度 Width (256 – 2048)</string>
+    <string name="res_custom_height_hint">高度 Height (256 – 2048)</string>
+    <string name="res_custom_added">已添加自定义分辨率：%1$d × %2$d</string>
     <string name="about_links_title">项目链接与授权 (Links &amp; Licenses)</string>
     <string name="about_link_github">GitHub: scsonic/AndroidDreamLite2</string>
     <string name="about_link_github_issues">问题反馈 / Issue（前往 GitHub Issues）</string>
