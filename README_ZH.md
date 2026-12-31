@@ -96,9 +96,12 @@ ASFT 模型託管位置：[huggingface.co/evankuo/ASFT](https://huggingface.co/e
 
 *（QCS8550 `256×1152×1152` GEMM：**QNN NPU `1,048.8 GF` (`W16A16`) / `717.1 GF` (`W8A16`)**、**OpenCL `250.9 GF` (`W16A16`) / `221.3 GF` (`W8A16`)**（含 `CL_PERF_HINT_HIGH_QCOM` 與無溢位 kernel）、**Vulkan `129.1 GF` / `95.1 GF`**、**CPU `46.1 GF` / `35.1 GF`**；Pixel 7 Mali-G710：**OpenCL `31.0 GF` / `33.9 GF`**、**Vulkan `30.5 GF` / `25.7 GF`**。4 GB RAM 的 Galaxy A22 5G 在 `512×512` `W8A16` 模式下峰值記憶體 `Peak PSS` 僅 **`527.5 MB`** — [柴犬實測圖](docs/gallery/12_mtk_4gb_shiba_512.png)、[MTK Benchmark 截圖](docs/screenshots/08_mtk_a22_benchmark.png)。）*
 
-| `1024×1024` 藍線貓耳原圖 | QCS8550（`1024×1024` T2I · `66.9s`） | Pixel 7（`1024×1024` 修圖 · `367.1s`） | 4 GB MTK（`1024×1024` T2I · `315.5s`） |
+#### 同一張女生原圖 + 3 種不同手繪線條 → 3 張 `1024×1024` 實機修圖結果（QCS8550 QNN HTP NPU，各約 `120s`）
+
+| 女生原圖（`1024×1024` · `70.3s`） | 畫貓耳線條 → 貓耳（`119.7s`） | 畫眼鏡線條 → 金框眼鏡（`120.3s`） | 畫帽子線條 → 編織草帽（`120.2s`） |
 | :---: | :---: | :---: | :---: |
-| ![藍線貓耳輸入](docs/gallery/bench_catears_input_1024.png) | ![QCS8550 T2I 1024](docs/gallery/bench3/qcs8550_t2i_1024_npu.png) | ![Pixel 7 貓耳 1024](docs/gallery/bench3/pixel7_catears_1024_opencl.png) | ![MTK 4GB 貓耳 1024](docs/gallery/bench3/mtk4gb_catears_1024_opencl.png) |
+| ![女生原圖](docs/gallery/sketch3_base_girl.png) | ![貓耳線條輸入](docs/gallery/sketch3_1_catears_in.png) | ![眼鏡線條輸入](docs/gallery/sketch3_2_glasses_in.png) | ![帽子線條輸入](docs/gallery/sketch3_3_hat_in.png) |
+| **QCS8550 QNN NPU 生成結果（`1024×1024`）** | ![貓耳生成結果](docs/gallery/sketch3_1_catears_out.png) | ![眼鏡生成結果](docs/gallery/sketch3_2_glasses_out.png) | ![帽子生成結果](docs/gallery/sketch3_3_hat_out.png) |
 
 ---
 

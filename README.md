@@ -96,9 +96,12 @@ All timings below were measured **100% on-device** (`4-step CFG-free`, `W16A16`,
 
 *(QCS8550 `256×1152×1152` GEMM: **QNN NPU `1,048.8 GF` (`W16A16`) / `717.1 GF` (`W8A16`)**, **OpenCL `250.9 GF` (`W16A16`) / `221.3 GF` (`W8A16`)** with `CL_PERF_HINT_HIGH_QCOM` + zero-spill kernel, **Vulkan `129.1 GF` / `95.1 GF`**, **CPU `46.1 GF` / `35.1 GF`**. Pixel 7 Mali-G710: **OpenCL `31.0 GF` (`W16A16`) / `33.9 GF` (`W8A16`)**, **Vulkan `30.5 GF` / `25.7 GF`**. On 4 GB Galaxy A22 5G, `512×512` `W8A16` T2I runs with **`527.5 MB` Peak PSS** — [Shiba Output](docs/gallery/12_mtk_4gb_shiba_512.png), [MTK Benchmark](docs/screenshots/08_mtk_a22_benchmark.png).)*
 
-| `1024×1024` Cat-Ears Sketch Input | QCS8550 (`1024×1024` T2I · `66.9s`) | Pixel 7 (`1024×1024` Edit · `367.1s`) | 4 GB MTK (`1024×1024` T2I · `315.5s`) |
+#### Same Base Portrait + 3 Different Line Sketches → 3 `1024×1024` Results (QCS8550 QNN HTP NPU, `~120s` each)
+
+| Base Portrait (`1024×1024`, `70.3s`) | Blue Lines → Cat Ears (`119.7s`) | Red Lines → Gold Glasses (`120.3s`) | Green Lines → Straw Hat (`120.2s`) |
 | :---: | :---: | :---: | :---: |
-| ![Cat-Ears Sketch Input](docs/gallery/bench_catears_input_1024.png) | ![QCS8550 T2I 1024](docs/gallery/bench3/qcs8550_t2i_1024_npu.png) | ![Pixel 7 Cat-Ears 1024](docs/gallery/bench3/pixel7_catears_1024_opencl.png) | ![MTK 4GB Cat-Ears 1024](docs/gallery/bench3/mtk4gb_catears_1024_opencl.png) |
+| ![Base Portrait](docs/gallery/sketch3_base_girl.png) | ![Cat Ears Input](docs/gallery/sketch3_1_catears_in.png) | ![Glasses Input](docs/gallery/sketch3_2_glasses_in.png) | ![Hat Input](docs/gallery/sketch3_3_hat_in.png) |
+| **On-Device QNN NPU Output (`1024×1024`)** | ![Cat Ears Output](docs/gallery/sketch3_1_catears_out.png) | ![Glasses Output](docs/gallery/sketch3_2_glasses_out.png) | ![Hat Output](docs/gallery/sketch3_3_hat_out.png) |
 
 ---
 
