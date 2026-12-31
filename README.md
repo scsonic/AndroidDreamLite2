@@ -76,17 +76,27 @@ Comparing 4-step `W16A16` generation with **LiteCa OFF** vs **LiteCa ON** (`Seed
 | :---: | :---: |
 | ![LiteCa OFF 1024](docs/gallery/10_liteca_off_1024.png) | ![LiteCa ON 1024](docs/gallery/10_liteca_on_1024.png) |
 
-### 4. Additional Timed T2I & Edit Image Runs + GEMM Benchmark on QCS8550 (`a8a03486`)
+### 5. Unified 3-Device `1024×1024` Benchmark Suite (Zero-Barrier 4×4 Register-Tiled GPU + QNN NPU + ASFT Streaming)
 
-| Example | Backend & Resolution | Exact Stage Timings (4-step) | Result |
-| :--- | :--- | :--- | :---: |
-| **T2I: White Cat Astronaut** | Qualcomm QNN HTP NPU<br>`512×512` (W16A16) | **Total `33.68s`**<br>TE `5.00s` · DiT `20.79s` · VAE `7.88s` | ![Cat Astronaut NPU](docs/gallery/09_qcs8550_t2i_cat_npu.png) |
-| **Edit Image (I2I): Watercolor Style** | Qualcomm QNN HTP NPU<br>`512×512` (W16A16) | **Total `53.16s`**<br>TE `5.88s` · VAE_enc `7.27s` · DiT `32.09s` · VAE_dec `7.92s` | ![Watercolor Edit NPU](docs/gallery/10_qcs8550_edit_watercolor_npu.png) |
-| **T2I: Autumn Mountain Tea House** | Vulkan 1.3 Adreno 740<br>`1024×1024` (W16A16) | **Total `203.27s`**<br>TE `5.10s` · DiT `140.28s` · VAE `57.87s` | ![Tea House 1024 Vulkan](docs/gallery/11_qcs8550_t2i_1024_vulkan.png) |
+All timings below were measured **100% on-device** with the upgraded zero-barrier 4×4 register-tiled OpenCL/Vulkan kernels, persistent GPU buffers, and ASFT layer streaming (`4-step CFG-free`, `W16A16`, identical prompt & `Seed 42`) across **flagship Qualcomm (`16 GB`)**, **mid-range Google Tensor (`8 GB`)**, and **entry-level MediaTek (`4 GB RAM`, zero OOM even at `1024×1024` I2I!)**:
 
-**In-App Stabilized GEMM Benchmark (`256×1152×1152`, 3 warmup + 15 runs, trimmed mean of fastest 80%) on QCS8550 (`a8a03486`)** — fastest: **Vulkan W8A16 `13.72 ms` (`49.5 GFLOPS`, `1.61×`, `err=0.0000`)**:
+| Device (SoC / RAM) | Backend | GEMM (`256×1152×1152`) | **T2I `1024×1024`** (DiT / **Total**) | **Cat-Ears Edit `1024×1024`** (DiT / **Total**) |
+| :--- | :--- | :---: | :---: | :---: |
+| **QCS8550** (SD 8 Gen 2 · 16 GB) | **OpenCL** (Adreno 740) | `3.01 ms` (`225.6 GF`) | DiT `52.63s` · **`118.31s` (1m 58s)** | DiT `109.07s` · **`227.94s` (3m 48s)** |
+| **QCS8550** (SD 8 Gen 2 · 16 GB) | **Vulkan 1.3** (Adreno 740) | **`2.04 ms` (`333.5 GF`)** | DiT `60.04s` · **`121.40s` (2m 01s)** | DiT `122.95s` · **`235.61s` (3m 56s)** |
+| **QCS8550** (SD 8 Gen 2 · 16 GB) | **QNN HTP NPU** (Hexagon V73) | `5.27 ms` (`128.9 GF`) | DiT `67.71s` · **`131.06s` (2m 11s)** | DiT `132.37s` · **`247.15s` (4m 07s)** |
+| **QCS8550** (SD 8 Gen 2 · 16 GB) | **CPU** (8 threads) | `21.56 ms` (`31.5 GF`) | DiT `104.90s` · **`168.42s` (2m 48s)** | DiT `197.29s` · **`312.02s` (5m 12s)** |
+| **Google Pixel 7** (Tensor G2 · 8 GB) | **OpenCL** (Mali-G710) | `27.37 ms` (`24.8 GF`) | DiT `159.53s` · **`306.52s` (5m 07s)** | DiT `323.03s` · **`637.94s` (10m 38s)** |
+| **Google Pixel 7** (Tensor G2 · 8 GB) | **Vulkan 1.3** (Mali-G710) | `21.21 ms` (`32.0 GF`) | DiT `159.68s` · **`321.22s` (5m 21s)** | DiT `323.75s` · **`646.61s` (10m 47s)** |
+| **Google Pixel 7** (Tensor G2 · 8 GB) | **CPU** (8 threads) | `38.18 ms` (`17.8 GF`) | DiT `265.48s` · **`445.26s` (7m 25s)** | DiT `539.26s` · **`875.82s` (14m 36s)** |
+| **Galaxy A22 5G** (MT6833 · **4 GB RAM**) | **CPU** (8 threads) | `50.27 ms` (`13.5 GF`) | DiT `336.64s` · **`631.13s` (10m 31s)** | DiT `852.59s` · **`1387.24s` (23m 07s)** |
+| **Galaxy A22 5G** (MT6833 · **4 GB RAM**) | **OpenCL** (Mali-G57 MC2) | `53.52 ms` (`12.7 GF`) | DiT `407.97s` · **`705.16s` (11m 45s)** | DiT `991.28s` · **`1539.04s` (25m 39s)** |
 
-![QCS8550 GEMM Benchmark](docs/screenshots/07_qcs8550_benchmark.png)
+*(On the 4 GB RAM Galaxy A22 5G, `512×512` `W8A16` T2I completes in **`159.43s`** with **`527.5 MB` Peak PSS** — [Shiba Output](docs/gallery/12_mtk_4gb_shiba_512.png), [MTK Benchmark](docs/screenshots/08_mtk_a22_benchmark.png).)*
+
+| `1024×1024` Cat-Ears Sketch Input | QCS8550 (`1024×1024` T2I · `118.3s`) | Pixel 7 (`1024×1024` Edit · `637.9s`) | 4 GB MTK (`1024×1024` Edit · `0 OOM`) |
+| :---: | :---: | :---: | :---: |
+| ![Cat-Ears Sketch Input](docs/gallery/bench_catears_input_1024.png) | ![QCS8550 T2I 1024](docs/gallery/bench3/qcs8550_t2i_1024_npu.png) | ![Pixel 7 Cat-Ears 1024](docs/gallery/bench3/pixel7_catears_1024_opencl.png) | ![MTK 4GB Cat-Ears 1024](docs/gallery/bench3/mtk4gb_catears_1024_opencl.png) |
 
 ---
 
