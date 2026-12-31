@@ -4,6 +4,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg_dark"
+    android:fitsSystemWindows="true"
     android:orientation="vertical">
 
     <!-- Top Header Bar -->
@@ -855,5 +856,6 @@
         android:background="@color/surface_dark"
         app:itemIconTint="@color/text_primary"
         app:itemTextColor="@color/text_primary"
+        app:labelVisibilityMode="labeled"
         app:menu="@menu/menu_bottom_nav" />
 </LinearLayout>

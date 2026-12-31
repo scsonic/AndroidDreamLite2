@@ -1,4 +1,5 @@
 #include "dl2_pipeline.h"
+#include "gemm_bench.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -48,6 +49,11 @@ int main(int argc, char** argv) {
         else if (a == "--backend" && i + 1 < argc) backend = std::atoi(argv[++i]);
         else if (a == "--threads" && i + 1 < argc) threads = std::atoi(argv[++i]);
         else if (a == "--ref" && i + 1 < argc) ref_paths.push_back(argv[++i]);
+        else if (a == "--bench") {
+            auto info = dl2::detectDeviceEnvironment("");
+            printf("%s\n\n%s\n", info.summary.c_str(), dl2::runBackendGemmBenchmark("", 256, 1152, 1152).c_str());
+            return 0;
+        }
     }
 
     dl2::DreamLite2Pipeline pipe;
