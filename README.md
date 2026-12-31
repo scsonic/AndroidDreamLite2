@@ -94,7 +94,7 @@ All timings below were measured **100% on-device** (`4-step CFG-free`, `W16A16`,
 | **Google Pixel 7** (Tensor G2 · 8 GB) | **Hybrid AUTO** (Mali-G710 UMA Zero-Copy + CPU) | DiT `115.65s` · VAE `33.95s` · **`154.50s` (2m 35s)** | DiT `278.92s` · **`367.06s` (6m 07s)** | **`1.98×`** (`306.5s → 154.5s`) |
 | **Galaxy A22 5G** (MT6833 · **4 GB RAM**) | **Hybrid AUTO** (Mali-G57 UMA Zero-Copy + CPU) | DiT `206.57s` · VAE `77.84s` · **`296.83s` (4m 57s)** | *(0 OOM even at `1024×1024`)* | **`2.13×–2.38×`** (`631s/705s → 296.8s`) |
 
-*(Baseline GEMM `256×1152×1152` on QCS8550: Vulkan `333.5 GF`, OpenCL `225.6 GF`, QNN NPU `128.9 GF`, CPU `31.5 GF`. On the 4 GB RAM Galaxy A22 5G, `512×512` `W8A16` T2I runs with **`527.5 MB` Peak PSS** — [Shiba Output](docs/gallery/12_mtk_4gb_shiba_512.png), [MTK Benchmark](docs/screenshots/08_mtk_a22_benchmark.png).)*
+*(QCS8550 `256×1152×1152` GEMM: **QNN NPU `1,048.8 GF` (`W16A16`) / `717.1 GF` (`W8A16`)**, **OpenCL `250.9 GF` (`W16A16`) / `221.3 GF` (`W8A16`)** with `CL_PERF_HINT_HIGH_QCOM` + zero-spill kernel, **Vulkan `129.1 GF` / `95.1 GF`**, **CPU `46.1 GF` / `35.1 GF`**. Pixel 7 Mali-G710: **OpenCL `31.0 GF` (`W16A16`) / `33.9 GF` (`W8A16`)**, **Vulkan `30.5 GF` / `25.7 GF`**. On 4 GB Galaxy A22 5G, `512×512` `W8A16` T2I runs with **`527.5 MB` Peak PSS** — [Shiba Output](docs/gallery/12_mtk_4gb_shiba_512.png), [MTK Benchmark](docs/screenshots/08_mtk_a22_benchmark.png).)*
 
 | `1024×1024` Cat-Ears Sketch Input | QCS8550 (`1024×1024` T2I · `66.9s`) | Pixel 7 (`1024×1024` Edit · `367.1s`) | 4 GB MTK (`1024×1024` T2I · `315.5s`) |
 | :---: | :---: | :---: | :---: |

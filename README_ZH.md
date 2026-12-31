@@ -94,7 +94,7 @@ ASFT 模型託管位置：[huggingface.co/evankuo/ASFT](https://huggingface.co/e
 | **Google Pixel 7** (Tensor G2 · 8 GB) | **Hybrid AUTO** (Mali-G710 UMA 零拷貝 + CPU) | DiT `115.65s` · VAE `33.95s` · **`154.50s`（2m 35s）** | DiT `278.92s` · **`367.06s`（6m 07s）** | **`1.98×`**（`306.5s → 154.5s`） |
 | **Galaxy A22 5G** (MT6833 · **4 GB RAM**) | **Hybrid AUTO** (Mali-G57 UMA 零拷貝 + CPU) | DiT `206.57s` · VAE `77.84s` · **`296.83s`（4m 57s）** | *（`1024×1024` 全程 0 OOM）* | **`2.13×–2.38×`**（`631s/705s → 296.8s`） |
 
-*（QCS8550 基準 `GEMM 256×1152×1152`：Vulkan `333.5 GF`、OpenCL `225.6 GF`、QNN NPU `128.9 GF`、CPU `31.5 GF`。4 GB RAM 的 Galaxy A22 5G 在 `512×512` `W8A16` 模式下峰值記憶體 `Peak PSS` 僅 **`527.5 MB`** — [柴犬實測圖](docs/gallery/12_mtk_4gb_shiba_512.png)、[MTK Benchmark 截圖](docs/screenshots/08_mtk_a22_benchmark.png)。）*
+*（QCS8550 `256×1152×1152` GEMM：**QNN NPU `1,048.8 GF` (`W16A16`) / `717.1 GF` (`W8A16`)**、**OpenCL `250.9 GF` (`W16A16`) / `221.3 GF` (`W8A16`)**（含 `CL_PERF_HINT_HIGH_QCOM` 與無溢位 kernel）、**Vulkan `129.1 GF` / `95.1 GF`**、**CPU `46.1 GF` / `35.1 GF`**；Pixel 7 Mali-G710：**OpenCL `31.0 GF` / `33.9 GF`**、**Vulkan `30.5 GF` / `25.7 GF`**。4 GB RAM 的 Galaxy A22 5G 在 `512×512` `W8A16` 模式下峰值記憶體 `Peak PSS` 僅 **`527.5 MB`** — [柴犬實測圖](docs/gallery/12_mtk_4gb_shiba_512.png)、[MTK Benchmark 截圖](docs/screenshots/08_mtk_a22_benchmark.png)。）*
 
 | `1024×1024` 藍線貓耳原圖 | QCS8550（`1024×1024` T2I · `66.9s`） | Pixel 7（`1024×1024` 修圖 · `367.1s`） | 4 GB MTK（`1024×1024` T2I · `315.5s`） |
 | :---: | :---: | :---: | :---: |

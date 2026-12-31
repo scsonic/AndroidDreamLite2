@@ -165,93 +165,91 @@ __kernel void gemm_fp16_kernel(
     }
 }
 
-// Zero-barrier 4x4 Register-Tiled W8A16 GEMM (Adreno & Mali optimal, 16x4 WG)
+// Zero-barrier 4x4 Register-Tiled W8A16 GEMM (Adreno & Mali optimal, 16x4 WG, 32-bit uint addressing + packed uint4/uint loads)
 __kernel void gemm_q8_kernel(
     __global const float4* restrict X4,
-    __global const char4* restrict Wq4,
+    __global const uint* restrict WqU,
     __global const half* restrict Ws,
     __global float* restrict Y,
     const int M, const int N, const int K)
 {
-    const int n0 = get_global_id(0) << 2;
-    const int m0 = get_global_id(1) << 2;
-    if (m0 >= M || n0 >= N) return;
+    const uint n0 = (uint)get_global_id(0) << 2u;
+    const uint m0 = (uint)get_global_id(1) << 2u;
+    if ((int)m0 >= M || (int)n0 >= N) return;
 
-    const int K4 = K >> 2;
-    const int nblocks = K >> 5;
-    const int r0 = m0;
-    const int r1 = min(m0 + 1, M - 1);
-    const int r2 = min(m0 + 2, M - 1);
-    const int r3 = min(m0 + 3, M - 1);
+    const uint K4 = (uint)K >> 2u;
+    const uint nblocks = (uint)K >> 5u;
+    const uint r0 = m0;
+    const uint r1 = min(m0 + 1u, (uint)(M - 1));
+    const uint r2 = min(m0 + 2u, (uint)(M - 1));
+    const uint r3 = min(m0 + 3u, (uint)(M - 1));
 
-    const int c0 = n0;
-    const int c1 = min(n0 + 1, N - 1);
-    const int c2 = min(n0 + 2, N - 1);
-    const int c3 = min(n0 + 3, N - 1);
+    const uint c0 = n0;
+    const uint c1 = min(n0 + 1u, (uint)(N - 1));
+    const uint c2 = min(n0 + 2u, (uint)(N - 1));
+    const uint c3 = min(n0 + 3u, (uint)(N - 1));
 
-    const size_t xr0 = (size_t)r0 * K4, xr1 = (size_t)r1 * K4, xr2 = (size_t)r2 * K4, xr3 = (size_t)r3 * K4;
-    const size_t qc0 = (size_t)c0 * K4, qc1 = (size_t)c1 * K4, qc2 = (size_t)c2 * K4, qc3 = (size_t)c3 * K4;
-    const size_t sc0 = (size_t)c0 * nblocks, sc1 = (size_t)c1 * nblocks, sc2 = (size_t)c2 * nblocks, sc3 = (size_t)c3 * nblocks;
+    const uint xr0 = r0 * K4, xr1 = r1 * K4, xr2 = r2 * K4, xr3 = r3 * K4;
+    const uint qc0 = c0 * K4, qc1 = c1 * K4, qc2 = c2 * K4, qc3 = c3 * K4;
+    const uint sc0 = c0 * nblocks, sc1 = c1 * nblocks, sc2 = c2 * nblocks, sc3 = c3 * nblocks;
 
     float4 acc0 = (float4)(0.0f);
     float4 acc1 = (float4)(0.0f);
     float4 acc2 = (float4)(0.0f);
     float4 acc3 = (float4)(0.0f);
 
-    for (int kb = 0; kb < nblocks; ++kb) {
-        float4 sc = (float4)((float)Ws[sc0 + kb], (float)Ws[sc1 + kb], (float)Ws[sc2 + kb], (float)Ws[sc3 + kb]);
-        float4 b0 = (float4)(0.0f), b1 = (float4)(0.0f), b2 = (float4)(0.0f), b3 = (float4)(0.0f);
-        int k4Base = kb << 3;
-        for (int g = 0; g < 8; ++g) {
-            int k4 = k4Base + g;
+    for (uint kb = 0u; kb < nblocks; ++kb) {
+        const float s0 = (float)Ws[sc0 + kb];
+        const float s1 = (float)Ws[sc1 + kb];
+        const float s2 = (float)Ws[sc2 + kb];
+        const float s3 = (float)Ws[sc3 + kb];
+        uint k4Base = kb << 3u;
+        for (uint g = 0u; g < 8u; ++g) {
+            uint k4 = k4Base + g;
             float4 x0 = X4[xr0 + k4];
             float4 x1 = X4[xr1 + k4];
             float4 x2 = X4[xr2 + k4];
             float4 x3 = X4[xr3 + k4];
 
-            float4 w0 = convert_float4(Wq4[qc0 + k4]);
-            float4 w1 = convert_float4(Wq4[qc1 + k4]);
-            float4 w2 = convert_float4(Wq4[qc2 + k4]);
-            float4 w3 = convert_float4(Wq4[qc3 + k4]);
+            float4 w0 = convert_float4(as_char4(WqU[qc0 + k4])) * s0;
+            float4 w1 = convert_float4(as_char4(WqU[qc1 + k4])) * s1;
+            float4 w2 = convert_float4(as_char4(WqU[qc2 + k4])) * s2;
+            float4 w3 = convert_float4(as_char4(WqU[qc3 + k4])) * s3;
 
-            b0 += (float4)(dot(x0, w0), dot(x0, w1), dot(x0, w2), dot(x0, w3));
-            b1 += (float4)(dot(x1, w0), dot(x1, w1), dot(x1, w2), dot(x1, w3));
-            b2 += (float4)(dot(x2, w0), dot(x2, w1), dot(x2, w2), dot(x2, w3));
-            b3 += (float4)(dot(x3, w0), dot(x3, w1), dot(x3, w2), dot(x3, w3));
+            acc0 += (float4)(dot(x0, w0), dot(x0, w1), dot(x0, w2), dot(x0, w3));
+            acc1 += (float4)(dot(x1, w0), dot(x1, w1), dot(x1, w2), dot(x1, w3));
+            acc2 += (float4)(dot(x2, w0), dot(x2, w1), dot(x2, w2), dot(x2, w3));
+            acc3 += (float4)(dot(x3, w0), dot(x3, w1), dot(x3, w2), dot(x3, w3));
         }
-        acc0 = fma(b0, sc, acc0);
-        acc1 = fma(b1, sc, acc1);
-        acc2 = fma(b2, sc, acc2);
-        acc3 = fma(b3, sc, acc3);
     }
 
-    if (m0 + 0 < M) {
-        size_t yb = (size_t)(m0 + 0) * N + n0;
-        if (n0 + 0 < N) Y[yb + 0] = acc0.x;
-        if (n0 + 1 < N) Y[yb + 1] = acc0.y;
-        if (n0 + 2 < N) Y[yb + 2] = acc0.z;
-        if (n0 + 3 < N) Y[yb + 3] = acc0.w;
+    if ((int)(m0 + 0u) < M) {
+        uint yb = (m0 + 0u) * (uint)N + n0;
+        if ((int)(n0 + 0u) < N) Y[yb + 0u] = acc0.x;
+        if ((int)(n0 + 1u) < N) Y[yb + 1u] = acc0.y;
+        if ((int)(n0 + 2u) < N) Y[yb + 2u] = acc0.z;
+        if ((int)(n0 + 3u) < N) Y[yb + 3u] = acc0.w;
     }
-    if (m0 + 1 < M) {
-        size_t yb = (size_t)(m0 + 1) * N + n0;
-        if (n0 + 0 < N) Y[yb + 0] = acc1.x;
-        if (n0 + 1 < N) Y[yb + 1] = acc1.y;
-        if (n0 + 2 < N) Y[yb + 2] = acc1.z;
-        if (n0 + 3 < N) Y[yb + 3] = acc1.w;
+    if ((int)(m0 + 1u) < M) {
+        uint yb = (m0 + 1u) * (uint)N + n0;
+        if ((int)(n0 + 0u) < N) Y[yb + 0u] = acc1.x;
+        if ((int)(n0 + 1u) < N) Y[yb + 1u] = acc1.y;
+        if ((int)(n0 + 2u) < N) Y[yb + 2u] = acc1.z;
+        if ((int)(n0 + 3u) < N) Y[yb + 3u] = acc1.w;
     }
-    if (m0 + 2 < M) {
-        size_t yb = (size_t)(m0 + 2) * N + n0;
-        if (n0 + 0 < N) Y[yb + 0] = acc2.x;
-        if (n0 + 1 < N) Y[yb + 1] = acc2.y;
-        if (n0 + 2 < N) Y[yb + 2] = acc2.z;
-        if (n0 + 3 < N) Y[yb + 3] = acc2.w;
+    if ((int)(m0 + 2u) < M) {
+        uint yb = (m0 + 2u) * (uint)N + n0;
+        if ((int)(n0 + 0u) < N) Y[yb + 0u] = acc2.x;
+        if ((int)(n0 + 1u) < N) Y[yb + 1u] = acc2.y;
+        if ((int)(n0 + 2u) < N) Y[yb + 2u] = acc2.z;
+        if ((int)(n0 + 3u) < N) Y[yb + 3u] = acc2.w;
     }
-    if (m0 + 3 < M) {
-        size_t yb = (size_t)(m0 + 3) * N + n0;
-        if (n0 + 0 < N) Y[yb + 0] = acc3.x;
-        if (n0 + 1 < N) Y[yb + 1] = acc3.y;
-        if (n0 + 2 < N) Y[yb + 2] = acc3.z;
-        if (n0 + 3 < N) Y[yb + 3] = acc3.w;
+    if ((int)(m0 + 3u) < M) {
+        uint yb = (m0 + 3u) * (uint)N + n0;
+        if ((int)(n0 + 0u) < N) Y[yb + 0u] = acc3.x;
+        if ((int)(n0 + 1u) < N) Y[yb + 1u] = acc3.y;
+        if ((int)(n0 + 2u) < N) Y[yb + 2u] = acc3.z;
+        if ((int)(n0 + 3u) < N) Y[yb + 3u] = acc3.w;
     }
 }
 
@@ -1069,8 +1067,6 @@ bool GemmBackend::linearFp16Vulkan(const float* X, const uint16_t* W_fp16, const
                                    float* Y, int M, int N, int K) {
     if (vk_p_fp16_.pipeline == VK_NULL_HANDLE) return false;
     const size_t x_cnt = (size_t)M * K;
-    x_fp16_scratch_.resize(x_cnt);
-    for (size_t i = 0; i < x_cnt; ++i) x_fp16_scratch_[i] = fp32ToFp16(X[i]);
     float dummy = 0.0f;
 
     const size_t szX = x_cnt * 2;
@@ -1080,7 +1076,17 @@ bool GemmBackend::linearFp16Vulkan(const float* X, const uint16_t* W_fp16, const
     if (!ensureVkBuf(0, szX) || !ensureVkBuf(1, szW) || !ensureVkBuf(2, szB) || !ensureVkBuf(3, szY)) {
         return false;
     }
-    std::memcpy(vk_buf_[0].mapped, x_fp16_scratch_.data(), szX);
+    // Direct ARM64 NEON fp32 -> fp16 into HOST_COHERENT Vulkan buffer (zero scratch copy!)
+    uint16_t* x_dst = static_cast<uint16_t*>(vk_buf_[0].mapped);
+    size_t xi = 0;
+#if defined(DL2_HAS_NEON_FP16)
+    for (; xi + 7 < x_cnt; xi += 8) {
+        float16x4_t h0 = vcvt_f16_f32(vld1q_f32(X + xi));
+        float16x4_t h1 = vcvt_f16_f32(vld1q_f32(X + xi + 4));
+        vst1q_f16(reinterpret_cast<__fp16*>(x_dst + xi), vcombine_f16(h0, h1));
+    }
+#endif
+    for (; xi < x_cnt; ++xi) x_dst[xi] = fp32ToFp16(X[xi]);
     std::memcpy(vk_buf_[1].mapped, W_fp16, szW);
     std::memcpy(vk_buf_[2].mapped, bias ? bias : &dummy, szB);
 

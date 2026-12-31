@@ -124,7 +124,28 @@ bool ClEnv::init(bool verbose) {
     has_subgroups = exts.find("cl_khr_subgroups") != std::string::npos;
 
     cl_int err = CL_SUCCESS;
-    context = api.clCreateContext(nullptr, 1, &device, nullptr, nullptr, &err);
+    // Request Qualcomm Adreno High Performance + High Priority GPU clock mode when supported
+    const bool has_perf_hint = exts.find("cl_qcom_perf_hint") != std::string::npos;
+    const bool has_prio_hint = exts.find("cl_qcom_priority_hint") != std::string::npos;
+    if (has_perf_hint || has_prio_hint) {
+        cl_context_properties props[8];
+        int pi = 0;
+        props[pi++] = CL_CONTEXT_PLATFORM;
+        props[pi++] = reinterpret_cast<cl_context_properties>(platform);
+        if (has_perf_hint) {
+            props[pi++] = 0x40C2; // CL_CONTEXT_PERF_HINT_QCOM
+            props[pi++] = 0x40C3; // CL_PERF_HINT_HIGH_QCOM
+        }
+        if (has_prio_hint) {
+            props[pi++] = 0x40C9; // CL_CONTEXT_PRIORITY_HINT_QCOM
+            props[pi++] = 0x40CA; // CL_PRIORITY_HINT_HIGH_QCOM
+        }
+        props[pi++] = 0;
+        context = api.clCreateContext(props, 1, &device, nullptr, nullptr, &err);
+    }
+    if (!context || err != CL_SUCCESS) {
+        context = api.clCreateContext(nullptr, 1, &device, nullptr, nullptr, &err);
+    }
     if (err != CL_SUCCESS || !context) {
         fprintf(stderr, "[ClEnv] clCreateContext failed: %d\n", err);
         return false;
