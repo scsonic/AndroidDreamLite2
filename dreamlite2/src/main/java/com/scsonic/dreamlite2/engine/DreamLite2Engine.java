@@ -84,7 +84,7 @@ public class DreamLite2Engine {
     }
 
     public static String runGemmBenchmark(String qnnLibDir) {
-        return DreamLite2Native.nativeRunGemmBenchmark(qnnLibDir == null ? "" : qnnLibDir, 256, 1152, 1152);
+        return DreamLite2Native.nativeRunGemmBenchmark(qnnLibDir == null ? "" : qnnLibDir, 512, 2880, 1152);
     }
 
     public static boolean areModelsReady(File modelDir, int ditPrecision) {

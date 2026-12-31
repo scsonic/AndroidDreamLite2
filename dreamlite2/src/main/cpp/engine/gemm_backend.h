@@ -91,11 +91,18 @@ private:
     cl_program cl_prog_ = nullptr;
     cl_kernel cl_k_fp16_ = nullptr;
     cl_kernel cl_k_q8_ = nullptr;
+    cl_mem cl_buf_[4] = {nullptr, nullptr, nullptr, nullptr};
+    size_t cl_buf_sz_[4] = {0, 0, 0, 0};
+    std::vector<uint16_t> x_fp16_scratch_;
 
     // Vulkan state
     VkEnv vk_;
     VkPipe vk_p_fp16_;
     VkPipe vk_p_q8_;
+    VkBufferObj vk_buf_[4];
+
+    bool ensureClBuf(int idx, size_t bytes, cl_mem_flags flags);
+    bool ensureVkBuf(int idx, size_t bytes);
 
     // QNN HTP NPU state (reusable HMX tiled FP16 MatMul graphs)
     struct QnnGraphSlot {

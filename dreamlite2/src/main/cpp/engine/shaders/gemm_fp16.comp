@@ -2,10 +2,11 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 
-layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+// Zero-barrier 4x4 Register-Tiled W16A16 GEMM (Adreno & Mali optimal, 64 threads/WG)
+layout(local_size_x = 16, local_size_y = 4, local_size_z = 1) in;
 
-layout(std430, binding = 0) readonly buffer BufX { float16_t X[]; };
-layout(std430, binding = 1) readonly buffer BufW { float16_t W[]; };
+layout(std430, binding = 0) readonly buffer BufX { f16vec4 X4[]; };
+layout(std430, binding = 1) readonly buffer BufW { f16vec4 W4[]; };
 layout(std430, binding = 2) readonly buffer BufB { float B[]; };
 layout(std430, binding = 3) writeonly buffer BufY { float Y[]; };
 
@@ -17,22 +18,80 @@ layout(push_constant) uniform PC {
 } pc;
 
 void main() {
-    uint n = gl_GlobalInvocationID.x;
-    uint m = gl_GlobalInvocationID.y;
-    if (m >= pc.M || n >= pc.N) return;
+    uint n0 = gl_GlobalInvocationID.x * 4u;
+    uint m0 = gl_GlobalInvocationID.y * 4u;
+    if (m0 >= pc.M || n0 >= pc.N) return;
 
-    float acc = (pc.has_bias != 0u) ? B[n] : 0.0;
-    uint x_base = m * pc.K;
-    uint w_base = n * pc.K;
-    uint k = 0u;
-    for (; k + 3u < pc.K; k += 4u) {
-        acc += float(X[x_base + k + 0u]) * float(W[w_base + k + 0u]);
-        acc += float(X[x_base + k + 1u]) * float(W[w_base + k + 1u]);
-        acc += float(X[x_base + k + 2u]) * float(W[w_base + k + 2u]);
-        acc += float(X[x_base + k + 3u]) * float(W[w_base + k + 3u]);
+    uint K4 = pc.K >> 2u;
+    uint r0 = m0;
+    uint r1 = min(m0 + 1u, pc.M - 1u);
+    uint r2 = min(m0 + 2u, pc.M - 1u);
+    uint r3 = min(m0 + 3u, pc.M - 1u);
+
+    uint c0 = n0;
+    uint c1 = min(n0 + 1u, pc.N - 1u);
+    uint c2 = min(n0 + 2u, pc.N - 1u);
+    uint c3 = min(n0 + 3u, pc.N - 1u);
+
+    uint xr0 = r0 * K4, xr1 = r1 * K4, xr2 = r2 * K4, xr3 = r3 * K4;
+    uint wc0 = c0 * K4, wc1 = c1 * K4, wc2 = c2 * K4, wc3 = c3 * K4;
+
+    vec4 acc0 = vec4(0.0);
+    vec4 acc1 = vec4(0.0);
+    vec4 acc2 = vec4(0.0);
+    vec4 acc3 = vec4(0.0);
+
+    for (uint k4 = 0u; k4 < K4; ++k4) {
+        vec4 x0 = vec4(X4[xr0 + k4]);
+        vec4 x1 = vec4(X4[xr1 + k4]);
+        vec4 x2 = vec4(X4[xr2 + k4]);
+        vec4 x3 = vec4(X4[xr3 + k4]);
+
+        vec4 w0 = vec4(W4[wc0 + k4]);
+        vec4 w1 = vec4(W4[wc1 + k4]);
+        vec4 w2 = vec4(W4[wc2 + k4]);
+        vec4 w3 = vec4(W4[wc3 + k4]);
+
+        acc0 += vec4(dot(x0, w0), dot(x0, w1), dot(x0, w2), dot(x0, w3));
+        acc1 += vec4(dot(x1, w0), dot(x1, w1), dot(x1, w2), dot(x1, w3));
+        acc2 += vec4(dot(x2, w0), dot(x2, w1), dot(x2, w2), dot(x2, w3));
+        acc3 += vec4(dot(x3, w0), dot(x3, w1), dot(x3, w2), dot(x3, w3));
     }
-    for (; k < pc.K; ++k) {
-        acc += float(X[x_base + k]) * float(W[w_base + k]);
+
+    if (pc.has_bias != 0u) {
+        vec4 bv = vec4(B[c0], B[c1], B[c2], B[c3]);
+        acc0 += bv;
+        acc1 += bv;
+        acc2 += bv;
+        acc3 += bv;
     }
-    Y[m * pc.N + n] = acc;
+
+    if (m0 + 0u < pc.M) {
+        uint yb = (m0 + 0u) * pc.N + n0;
+        if (n0 + 0u < pc.N) Y[yb + 0u] = acc0.x;
+        if (n0 + 1u < pc.N) Y[yb + 1u] = acc0.y;
+        if (n0 + 2u < pc.N) Y[yb + 2u] = acc0.z;
+        if (n0 + 3u < pc.N) Y[yb + 3u] = acc0.w;
+    }
+    if (m0 + 1u < pc.M) {
+        uint yb = (m0 + 1u) * pc.N + n0;
+        if (n0 + 0u < pc.N) Y[yb + 0u] = acc1.x;
+        if (n0 + 1u < pc.N) Y[yb + 1u] = acc1.y;
+        if (n0 + 2u < pc.N) Y[yb + 2u] = acc1.z;
+        if (n0 + 3u < pc.N) Y[yb + 3u] = acc1.w;
+    }
+    if (m0 + 2u < pc.M) {
+        uint yb = (m0 + 2u) * pc.N + n0;
+        if (n0 + 0u < pc.N) Y[yb + 0u] = acc2.x;
+        if (n0 + 1u < pc.N) Y[yb + 1u] = acc2.y;
+        if (n0 + 2u < pc.N) Y[yb + 2u] = acc2.z;
+        if (n0 + 3u < pc.N) Y[yb + 3u] = acc2.w;
+    }
+    if (m0 + 3u < pc.M) {
+        uint yb = (m0 + 3u) * pc.N + n0;
+        if (n0 + 0u < pc.N) Y[yb + 0u] = acc3.x;
+        if (n0 + 1u < pc.N) Y[yb + 1u] = acc3.y;
+        if (n0 + 2u < pc.N) Y[yb + 2u] = acc3.z;
+        if (n0 + 3u < pc.N) Y[yb + 3u] = acc3.w;
+    }
 }

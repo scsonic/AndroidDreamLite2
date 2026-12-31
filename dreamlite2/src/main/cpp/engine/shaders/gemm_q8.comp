@@ -2,9 +2,10 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 
-layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+// Zero-barrier 4x4 Register-Tiled W8A16 GEMM (Adreno & Mali optimal, 64 threads/WG)
+layout(local_size_x = 16, local_size_y = 4, local_size_z = 1) in;
 
-layout(std430, binding = 0) readonly buffer BufX { float X[]; };
+layout(std430, binding = 0) readonly buffer BufX { vec4 X4[]; };
 layout(std430, binding = 1) readonly buffer BufQ { uint Wq[]; };       // packed 4x int8 per uint
 layout(std430, binding = 2) readonly buffer BufS { float16_t Ws[]; };  // [N, K/32] fp16
 layout(std430, binding = 3) writeonly buffer BufY { float Y[]; };
@@ -16,35 +17,100 @@ layout(push_constant) uniform PC {
     uint reserved;
 } pc;
 
-void main() {
-    uint n = gl_GlobalInvocationID.x;
-    uint m = gl_GlobalInvocationID.y;
-    if (m >= pc.M || n >= pc.N) return;
+vec4 unpackS8x4(uint p) {
+    return vec4(
+        float(bitfieldExtract(int(p),  0, 8)),
+        float(bitfieldExtract(int(p),  8, 8)),
+        float(bitfieldExtract(int(p), 16, 8)),
+        float(bitfieldExtract(int(p), 24, 8))
+    );
+}
 
+void main() {
+    uint n0 = gl_GlobalInvocationID.x * 4u;
+    uint m0 = gl_GlobalInvocationID.y * 4u;
+    if (m0 >= pc.M || n0 >= pc.N) return;
+
+    uint K4 = pc.K >> 2u;
     uint nblocks = pc.K >> 5u;
-    float acc = 0.0;
-    uint x_base = m * pc.K;
-    uint q_row_u32 = (n * pc.K) >> 2u;
-    uint s_row = n * nblocks;
+
+    uint r0 = m0;
+    uint r1 = min(m0 + 1u, pc.M - 1u);
+    uint r2 = min(m0 + 2u, pc.M - 1u);
+    uint r3 = min(m0 + 3u, pc.M - 1u);
+
+    uint c0 = n0;
+    uint c1 = min(n0 + 1u, pc.N - 1u);
+    uint c2 = min(n0 + 2u, pc.N - 1u);
+    uint c3 = min(n0 + 3u, pc.N - 1u);
+
+    uint xr0 = r0 * K4, xr1 = r1 * K4, xr2 = r2 * K4, xr3 = r3 * K4;
+    uint qc0 = c0 * K4, qc1 = c1 * K4, qc2 = c2 * K4, qc3 = c3 * K4;
+    uint sc0 = c0 * nblocks, sc1 = c1 * nblocks, sc2 = c2 * nblocks, sc3 = c3 * nblocks;
+
+    vec4 acc0 = vec4(0.0);
+    vec4 acc1 = vec4(0.0);
+    vec4 acc2 = vec4(0.0);
+    vec4 acc3 = vec4(0.0);
 
     for (uint kb = 0u; kb < nblocks; ++kb) {
-        float sc = float(Ws[s_row + kb]);
-        float bsum = 0.0;
-        uint x_off = x_base + (kb << 5u);
-        uint q_off = q_row_u32 + (kb << 3u);
+        vec4 sc = vec4(
+            float(Ws[sc0 + kb]),
+            float(Ws[sc1 + kb]),
+            float(Ws[sc2 + kb]),
+            float(Ws[sc3 + kb])
+        );
+        vec4 b0 = vec4(0.0), b1 = vec4(0.0), b2 = vec4(0.0), b3 = vec4(0.0);
+        uint k4Base = kb << 3u;
         for (uint g = 0u; g < 8u; ++g) {
-            uint packed = Wq[q_off + g];
-            int q0 = bitfieldExtract(int(packed), 0, 8);
-            int q1 = bitfieldExtract(int(packed), 8, 8);
-            int q2 = bitfieldExtract(int(packed), 16, 8);
-            int q3 = bitfieldExtract(int(packed), 24, 8);
-            uint xo = x_off + (g << 2u);
-            bsum += X[xo + 0u] * float(q0)
-                  + X[xo + 1u] * float(q1)
-                  + X[xo + 2u] * float(q2)
-                  + X[xo + 3u] * float(q3);
+            uint k4 = k4Base + g;
+            vec4 x0 = X4[xr0 + k4];
+            vec4 x1 = X4[xr1 + k4];
+            vec4 x2 = X4[xr2 + k4];
+            vec4 x3 = X4[xr3 + k4];
+
+            vec4 w0 = unpackS8x4(Wq[qc0 + k4]);
+            vec4 w1 = unpackS8x4(Wq[qc1 + k4]);
+            vec4 w2 = unpackS8x4(Wq[qc2 + k4]);
+            vec4 w3 = unpackS8x4(Wq[qc3 + k4]);
+
+            b0 += vec4(dot(x0, w0), dot(x0, w1), dot(x0, w2), dot(x0, w3));
+            b1 += vec4(dot(x1, w0), dot(x1, w1), dot(x1, w2), dot(x1, w3));
+            b2 += vec4(dot(x2, w0), dot(x2, w1), dot(x2, w2), dot(x2, w3));
+            b3 += vec4(dot(x3, w0), dot(x3, w1), dot(x3, w2), dot(x3, w3));
         }
-        acc += bsum * sc;
+        acc0 = fma(b0, sc, acc0);
+        acc1 = fma(b1, sc, acc1);
+        acc2 = fma(b2, sc, acc2);
+        acc3 = fma(b3, sc, acc3);
     }
-    Y[m * pc.N + n] = acc;
+
+    if (m0 + 0u < pc.M) {
+        uint yb = (m0 + 0u) * pc.N + n0;
+        if (n0 + 0u < pc.N) Y[yb + 0u] = acc0.x;
+        if (n0 + 1u < pc.N) Y[yb + 1u] = acc0.y;
+        if (n0 + 2u < pc.N) Y[yb + 2u] = acc0.z;
+        if (n0 + 3u < pc.N) Y[yb + 3u] = acc0.w;
+    }
+    if (m0 + 1u < pc.M) {
+        uint yb = (m0 + 1u) * pc.N + n0;
+        if (n0 + 0u < pc.N) Y[yb + 0u] = acc1.x;
+        if (n0 + 1u < pc.N) Y[yb + 1u] = acc1.y;
+        if (n0 + 2u < pc.N) Y[yb + 2u] = acc1.z;
+        if (n0 + 3u < pc.N) Y[yb + 3u] = acc1.w;
+    }
+    if (m0 + 2u < pc.M) {
+        uint yb = (m0 + 2u) * pc.N + n0;
+        if (n0 + 0u < pc.N) Y[yb + 0u] = acc2.x;
+        if (n0 + 1u < pc.N) Y[yb + 1u] = acc2.y;
+        if (n0 + 2u < pc.N) Y[yb + 2u] = acc2.z;
+        if (n0 + 3u < pc.N) Y[yb + 3u] = acc2.w;
+    }
+    if (m0 + 3u < pc.M) {
+        uint yb = (m0 + 3u) * pc.N + n0;
+        if (n0 + 0u < pc.N) Y[yb + 0u] = acc3.x;
+        if (n0 + 1u < pc.N) Y[yb + 1u] = acc3.y;
+        if (n0 + 2u < pc.N) Y[yb + 2u] = acc3.z;
+        if (n0 + 3u < pc.N) Y[yb + 3u] = acc3.w;
+    }
 }

@@ -25,3 +25,6 @@ cli/build_arm64/
 *.a
 *.so
 .DS_Store
+
+# Qualcomm QAIRT proprietary binaries (bundled locally in APK/AAB)
+app/src/main/jniLibs/arm64-v8a/libQnn*.so

@@ -76,61 +76,177 @@ void* openQnnHtpLib(const std::string& extraDir, std::string& loadedPath) {
 static const char* kOpenClKernelsSrc = R"CL(
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 
+// Zero-barrier 4x4 Register-Tiled W16A16 GEMM (Adreno & Mali optimal, 16x4 WG)
 __kernel void gemm_fp16_kernel(
-    __global const half* X,
-    __global const half* W,
-    __global const float* B,
-    __global float* Y,
+    __global const half4* restrict X4,
+    __global const half4* restrict W4,
+    __global const float* restrict B,
+    __global float* restrict Y,
     const int M, const int N, const int K, const int has_bias)
 {
-    int n = get_global_id(0);
-    int m = get_global_id(1);
-    if (m >= M || n >= N) return;
+    const int n0 = get_global_id(0) << 2;
+    const int m0 = get_global_id(1) << 2;
+    if (m0 >= M || n0 >= N) return;
 
-    float acc = has_bias ? B[n] : 0.0f;
-    __global const half* xp = X + (size_t)m * K;
-    __global const half* wp = W + (size_t)n * K;
-    int k = 0;
-    for (; k + 3 < K; k += 4) {
-        float4 xv = convert_float4(vload4(0, xp + k));
-        float4 wv = convert_float4(vload4(0, wp + k));
-        acc += dot(xv, wv);
+    const int K4 = K >> 2;
+    const int r0 = m0;
+    const int r1 = min(m0 + 1, M - 1);
+    const int r2 = min(m0 + 2, M - 1);
+    const int r3 = min(m0 + 3, M - 1);
+
+    const int c0 = n0;
+    const int c1 = min(n0 + 1, N - 1);
+    const int c2 = min(n0 + 2, N - 1);
+    const int c3 = min(n0 + 3, N - 1);
+
+    const size_t xr0 = (size_t)r0 * K4, xr1 = (size_t)r1 * K4, xr2 = (size_t)r2 * K4, xr3 = (size_t)r3 * K4;
+    const size_t wc0 = (size_t)c0 * K4, wc1 = (size_t)c1 * K4, wc2 = (size_t)c2 * K4, wc3 = (size_t)c3 * K4;
+
+    float4 acc0 = (float4)(0.0f);
+    float4 acc1 = (float4)(0.0f);
+    float4 acc2 = (float4)(0.0f);
+    float4 acc3 = (float4)(0.0f);
+
+    for (int k4 = 0; k4 < K4; ++k4) {
+        float4 x0 = convert_float4(X4[xr0 + k4]);
+        float4 x1 = convert_float4(X4[xr1 + k4]);
+        float4 x2 = convert_float4(X4[xr2 + k4]);
+        float4 x3 = convert_float4(X4[xr3 + k4]);
+
+        float4 w0 = convert_float4(W4[wc0 + k4]);
+        float4 w1 = convert_float4(W4[wc1 + k4]);
+        float4 w2 = convert_float4(W4[wc2 + k4]);
+        float4 w3 = convert_float4(W4[wc3 + k4]);
+
+        acc0 += (float4)(dot(x0, w0), dot(x0, w1), dot(x0, w2), dot(x0, w3));
+        acc1 += (float4)(dot(x1, w0), dot(x1, w1), dot(x1, w2), dot(x1, w3));
+        acc2 += (float4)(dot(x2, w0), dot(x2, w1), dot(x2, w2), dot(x2, w3));
+        acc3 += (float4)(dot(x3, w0), dot(x3, w1), dot(x3, w2), dot(x3, w3));
     }
-    for (; k < K; ++k) {
-        acc += (float)xp[k] * (float)wp[k];
+
+    if (has_bias) {
+        float4 bv = (float4)(B[c0], B[c1], B[c2], B[c3]);
+        acc0 += bv; acc1 += bv; acc2 += bv; acc3 += bv;
     }
-    Y[(size_t)m * N + n] = acc;
+
+    if (m0 + 0 < M) {
+        size_t yb = (size_t)(m0 + 0) * N + n0;
+        if (n0 + 0 < N) Y[yb + 0] = acc0.x;
+        if (n0 + 1 < N) Y[yb + 1] = acc0.y;
+        if (n0 + 2 < N) Y[yb + 2] = acc0.z;
+        if (n0 + 3 < N) Y[yb + 3] = acc0.w;
+    }
+    if (m0 + 1 < M) {
+        size_t yb = (size_t)(m0 + 1) * N + n0;
+        if (n0 + 0 < N) Y[yb + 0] = acc1.x;
+        if (n0 + 1 < N) Y[yb + 1] = acc1.y;
+        if (n0 + 2 < N) Y[yb + 2] = acc1.z;
+        if (n0 + 3 < N) Y[yb + 3] = acc1.w;
+    }
+    if (m0 + 2 < M) {
+        size_t yb = (size_t)(m0 + 2) * N + n0;
+        if (n0 + 0 < N) Y[yb + 0] = acc2.x;
+        if (n0 + 1 < N) Y[yb + 1] = acc2.y;
+        if (n0 + 2 < N) Y[yb + 2] = acc2.z;
+        if (n0 + 3 < N) Y[yb + 3] = acc2.w;
+    }
+    if (m0 + 3 < M) {
+        size_t yb = (size_t)(m0 + 3) * N + n0;
+        if (n0 + 0 < N) Y[yb + 0] = acc3.x;
+        if (n0 + 1 < N) Y[yb + 1] = acc3.y;
+        if (n0 + 2 < N) Y[yb + 2] = acc3.z;
+        if (n0 + 3 < N) Y[yb + 3] = acc3.w;
+    }
 }
 
+// Zero-barrier 4x4 Register-Tiled W8A16 GEMM (Adreno & Mali optimal, 16x4 WG)
 __kernel void gemm_q8_kernel(
-    __global const float* X,
-    __global const char* Wq,
-    __global const half* Ws,
-    __global float* Y,
+    __global const float4* restrict X4,
+    __global const char4* restrict Wq4,
+    __global const half* restrict Ws,
+    __global float* restrict Y,
     const int M, const int N, const int K)
 {
-    int n = get_global_id(0);
-    int m = get_global_id(1);
-    if (m >= M || n >= N) return;
+    const int n0 = get_global_id(0) << 2;
+    const int m0 = get_global_id(1) << 2;
+    if (m0 >= M || n0 >= N) return;
 
-    int nblocks = K >> 5;
-    float acc = 0.0f;
-    __global const float* xp = X + (size_t)m * K;
-    __global const char* qp = Wq + (size_t)n * K;
-    __global const half* sp = Ws + (size_t)n * nblocks;
+    const int K4 = K >> 2;
+    const int nblocks = K >> 5;
+    const int r0 = m0;
+    const int r1 = min(m0 + 1, M - 1);
+    const int r2 = min(m0 + 2, M - 1);
+    const int r3 = min(m0 + 3, M - 1);
+
+    const int c0 = n0;
+    const int c1 = min(n0 + 1, N - 1);
+    const int c2 = min(n0 + 2, N - 1);
+    const int c3 = min(n0 + 3, N - 1);
+
+    const size_t xr0 = (size_t)r0 * K4, xr1 = (size_t)r1 * K4, xr2 = (size_t)r2 * K4, xr3 = (size_t)r3 * K4;
+    const size_t qc0 = (size_t)c0 * K4, qc1 = (size_t)c1 * K4, qc2 = (size_t)c2 * K4, qc3 = (size_t)c3 * K4;
+    const size_t sc0 = (size_t)c0 * nblocks, sc1 = (size_t)c1 * nblocks, sc2 = (size_t)c2 * nblocks, sc3 = (size_t)c3 * nblocks;
+
+    float4 acc0 = (float4)(0.0f);
+    float4 acc1 = (float4)(0.0f);
+    float4 acc2 = (float4)(0.0f);
+    float4 acc3 = (float4)(0.0f);
 
     for (int kb = 0; kb < nblocks; ++kb) {
-        float sc = (float)sp[kb];
-        float bsum = 0.0f;
-        int base = kb << 5;
-        for (int g = 0; g < 32; g += 4) {
-            float4 xv = vload4(0, xp + base + g);
-            float4 qv = convert_float4(vload4(0, qp + base + g));
-            bsum += dot(xv, qv);
+        float4 sc = (float4)((float)Ws[sc0 + kb], (float)Ws[sc1 + kb], (float)Ws[sc2 + kb], (float)Ws[sc3 + kb]);
+        float4 b0 = (float4)(0.0f), b1 = (float4)(0.0f), b2 = (float4)(0.0f), b3 = (float4)(0.0f);
+        int k4Base = kb << 3;
+        for (int g = 0; g < 8; ++g) {
+            int k4 = k4Base + g;
+            float4 x0 = X4[xr0 + k4];
+            float4 x1 = X4[xr1 + k4];
+            float4 x2 = X4[xr2 + k4];
+            float4 x3 = X4[xr3 + k4];
+
+            float4 w0 = convert_float4(Wq4[qc0 + k4]);
+            float4 w1 = convert_float4(Wq4[qc1 + k4]);
+            float4 w2 = convert_float4(Wq4[qc2 + k4]);
+            float4 w3 = convert_float4(Wq4[qc3 + k4]);
+
+            b0 += (float4)(dot(x0, w0), dot(x0, w1), dot(x0, w2), dot(x0, w3));
+            b1 += (float4)(dot(x1, w0), dot(x1, w1), dot(x1, w2), dot(x1, w3));
+            b2 += (float4)(dot(x2, w0), dot(x2, w1), dot(x2, w2), dot(x2, w3));
+            b3 += (float4)(dot(x3, w0), dot(x3, w1), dot(x3, w2), dot(x3, w3));
         }
-        acc += bsum * sc;
+        acc0 = fma(b0, sc, acc0);
+        acc1 = fma(b1, sc, acc1);
+        acc2 = fma(b2, sc, acc2);
+        acc3 = fma(b3, sc, acc3);
     }
-    Y[(size_t)m * N + n] = acc;
+
+    if (m0 + 0 < M) {
+        size_t yb = (size_t)(m0 + 0) * N + n0;
+        if (n0 + 0 < N) Y[yb + 0] = acc0.x;
+        if (n0 + 1 < N) Y[yb + 1] = acc0.y;
+        if (n0 + 2 < N) Y[yb + 2] = acc0.z;
+        if (n0 + 3 < N) Y[yb + 3] = acc0.w;
+    }
+    if (m0 + 1 < M) {
+        size_t yb = (size_t)(m0 + 1) * N + n0;
+        if (n0 + 0 < N) Y[yb + 0] = acc1.x;
+        if (n0 + 1 < N) Y[yb + 1] = acc1.y;
+        if (n0 + 2 < N) Y[yb + 2] = acc1.z;
+        if (n0 + 3 < N) Y[yb + 3] = acc1.w;
+    }
+    if (m0 + 2 < M) {
+        size_t yb = (size_t)(m0 + 2) * N + n0;
+        if (n0 + 0 < N) Y[yb + 0] = acc2.x;
+        if (n0 + 1 < N) Y[yb + 1] = acc2.y;
+        if (n0 + 2 < N) Y[yb + 2] = acc2.z;
+        if (n0 + 3 < N) Y[yb + 3] = acc2.w;
+    }
+    if (m0 + 3 < M) {
+        size_t yb = (size_t)(m0 + 3) * N + n0;
+        if (n0 + 0 < N) Y[yb + 0] = acc3.x;
+        if (n0 + 1 < N) Y[yb + 1] = acc3.y;
+        if (n0 + 2 < N) Y[yb + 2] = acc3.z;
+        if (n0 + 3 < N) Y[yb + 3] = acc3.w;
+    }
 }
 )CL";
 
@@ -271,11 +387,16 @@ bool GemmBackend::init(ComputeBackend requested, const std::string& qnnLibDir, i
 }
 
 void GemmBackend::destroy() {
+    for (int i = 0; i < 4; ++i) {
+        if (cl_buf_[i]) { cl_.api.clReleaseMemObject(cl_buf_[i]); cl_buf_[i] = nullptr; }
+        cl_buf_sz_[i] = 0;
+    }
     if (cl_k_fp16_) { cl_.api.clReleaseKernel(cl_k_fp16_); cl_k_fp16_ = nullptr; }
     if (cl_k_q8_)   { cl_.api.clReleaseKernel(cl_k_q8_);   cl_k_q8_ = nullptr; }
     if (cl_prog_)   { cl_.api.clReleaseProgram(cl_prog_);  cl_prog_ = nullptr; }
     cl_.destroy();
 
+    for (int i = 0; i < 4; ++i) vk_.destroyBuffer(vk_buf_[i]);
     vk_.destroyPipe(vk_p_fp16_);
     vk_.destroyPipe(vk_p_q8_);
     vk_.destroy();
@@ -520,110 +641,127 @@ void GemmBackend::linearQ8Cpu(const float* X, const int8_t* Wq, const uint16_t* 
     for (auto& th : pool) th.join();
 }
 
+bool GemmBackend::ensureClBuf(int idx, size_t bytes, cl_mem_flags flags) {
+    if (bytes < 16) bytes = 16;
+    if (cl_buf_[idx] && cl_buf_sz_[idx] >= bytes) return true;
+    if (cl_buf_[idx]) { cl_.api.clReleaseMemObject(cl_buf_[idx]); cl_buf_[idx] = nullptr; cl_buf_sz_[idx] = 0; }
+    cl_int err = CL_SUCCESS;
+    cl_buf_[idx] = cl_.api.clCreateBuffer(cl_.context, flags, bytes, nullptr, &err);
+    if (err != CL_SUCCESS || !cl_buf_[idx]) { cl_buf_[idx] = nullptr; return false; }
+    cl_buf_sz_[idx] = bytes;
+    return true;
+}
+
+bool GemmBackend::ensureVkBuf(int idx, size_t bytes) {
+    if (bytes < 16) bytes = 16;
+    if (vk_buf_[idx].buffer != VK_NULL_HANDLE && vk_buf_[idx].size >= bytes) return true;
+    vk_.destroyBuffer(vk_buf_[idx]);
+    auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    auto props = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    return vk_.createBuffer(bytes, usage, props, vk_buf_[idx]);
+}
+
 bool GemmBackend::linearFp16OpenCL(const float* X, const uint16_t* W_fp16, const float* bias,
                                    float* Y, int M, int N, int K) {
     if (!cl_k_fp16_) return false;
-    std::vector<uint16_t> x_h((size_t)M * K);
-    for (size_t i = 0; i < x_h.size(); ++i) x_h[i] = fp32ToFp16(X[i]);
+    const size_t x_cnt = (size_t)M * K;
+    x_fp16_scratch_.resize(x_cnt);
+    for (size_t i = 0; i < x_cnt; ++i) x_fp16_scratch_[i] = fp32ToFp16(X[i]);
 
-    cl_int err = CL_SUCCESS;
-    cl_mem bX = cl_.api.clCreateBuffer(cl_.context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, x_h.size() * 2, x_h.data(), &err);
-    cl_mem bW = cl_.api.clCreateBuffer(cl_.context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, (size_t)N * K * 2, (void*)W_fp16, &err);
-    float dummy = 0.0f;
-    cl_mem bB = cl_.api.clCreateBuffer(cl_.context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, bias ? (size_t)N * 4 : 4, bias ? (void*)bias : &dummy, &err);
-    cl_mem bY = cl_.api.clCreateBuffer(cl_.context, CL_MEM_WRITE_ONLY, (size_t)M * N * 4, nullptr, &err);
-    if (!bX || !bW || !bB || !bY) {
-        if (bX) cl_.api.clReleaseMemObject(bX);
-        if (bW) cl_.api.clReleaseMemObject(bW);
-        if (bB) cl_.api.clReleaseMemObject(bB);
-        if (bY) cl_.api.clReleaseMemObject(bY);
+    const size_t szX = x_cnt * 2;
+    const size_t szW = (size_t)N * K * 2;
+    const size_t szB = bias ? (size_t)N * 4 : 4;
+    const size_t szY = (size_t)M * N * 4;
+    if (!ensureClBuf(0, szX, CL_MEM_READ_ONLY) ||
+        !ensureClBuf(1, szW, CL_MEM_READ_ONLY) ||
+        !ensureClBuf(2, szB, CL_MEM_READ_ONLY) ||
+        !ensureClBuf(3, szY, CL_MEM_WRITE_ONLY)) {
         return false;
     }
 
+    float dummy = 0.0f;
+    cl_int err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[0], CL_FALSE, 0, szX, x_fp16_scratch_.data(), 0, nullptr, nullptr);
+    if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[1], CL_FALSE, 0, szW, W_fp16, 0, nullptr, nullptr);
+    if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[2], CL_FALSE, 0, szB, bias ? bias : &dummy, 0, nullptr, nullptr);
+    if (err != CL_SUCCESS) return false;
+
     int has_b = bias ? 1 : 0;
-    cl_.api.clSetKernelArg(cl_k_fp16_, 0, sizeof(cl_mem), &bX);
-    cl_.api.clSetKernelArg(cl_k_fp16_, 1, sizeof(cl_mem), &bW);
-    cl_.api.clSetKernelArg(cl_k_fp16_, 2, sizeof(cl_mem), &bB);
-    cl_.api.clSetKernelArg(cl_k_fp16_, 3, sizeof(cl_mem), &bY);
+    cl_.api.clSetKernelArg(cl_k_fp16_, 0, sizeof(cl_mem), &cl_buf_[0]);
+    cl_.api.clSetKernelArg(cl_k_fp16_, 1, sizeof(cl_mem), &cl_buf_[1]);
+    cl_.api.clSetKernelArg(cl_k_fp16_, 2, sizeof(cl_mem), &cl_buf_[2]);
+    cl_.api.clSetKernelArg(cl_k_fp16_, 3, sizeof(cl_mem), &cl_buf_[3]);
     cl_.api.clSetKernelArg(cl_k_fp16_, 4, sizeof(int), &M);
     cl_.api.clSetKernelArg(cl_k_fp16_, 5, sizeof(int), &N);
     cl_.api.clSetKernelArg(cl_k_fp16_, 6, sizeof(int), &K);
     cl_.api.clSetKernelArg(cl_k_fp16_, 7, sizeof(int), &has_b);
 
-    size_t gsz[2] = {(size_t)((N + 15) / 16 * 16), (size_t)((M + 15) / 16 * 16)};
-    size_t lsz[2] = {16, 16};
+    size_t gsz[2] = {(size_t)((((N + 3) / 4 + 15) / 16) * 16), (size_t)((((M + 3) / 4 + 3) / 4) * 4)};
+    size_t lsz[2] = {16, 4};
     err = cl_.api.clEnqueueNDRangeKernel(cl_.queue, cl_k_fp16_, 2, nullptr, gsz, lsz, 0, nullptr, nullptr);
     if (err == CL_SUCCESS) {
-        err = cl_.api.clEnqueueReadBuffer(cl_.queue, bY, CL_TRUE, 0, (size_t)M * N * 4, Y, 0, nullptr, nullptr);
+        err = cl_.api.clEnqueueReadBuffer(cl_.queue, cl_buf_[3], CL_TRUE, 0, szY, Y, 0, nullptr, nullptr);
     }
-    cl_.api.clReleaseMemObject(bX);
-    cl_.api.clReleaseMemObject(bW);
-    cl_.api.clReleaseMemObject(bB);
-    cl_.api.clReleaseMemObject(bY);
     return err == CL_SUCCESS;
 }
 
 bool GemmBackend::linearQ8OpenCL(const float* X, const int8_t* Wq, const uint16_t* Ws_fp16,
                                  float* Y, int M, int N, int K) {
     if (!cl_k_q8_) return false;
-    cl_int err = CL_SUCCESS;
-    cl_mem bX = cl_.api.clCreateBuffer(cl_.context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, (size_t)M * K * 4, (void*)X, &err);
-    cl_mem bQ = cl_.api.clCreateBuffer(cl_.context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, (size_t)N * K, (void*)Wq, &err);
-    cl_mem bS = cl_.api.clCreateBuffer(cl_.context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR, (size_t)N * (K / 32) * 2, (void*)Ws_fp16, &err);
-    cl_mem bY = cl_.api.clCreateBuffer(cl_.context, CL_MEM_WRITE_ONLY, (size_t)M * N * 4, nullptr, &err);
-    if (!bX || !bQ || !bS || !bY) {
-        if (bX) cl_.api.clReleaseMemObject(bX);
-        if (bQ) cl_.api.clReleaseMemObject(bQ);
-        if (bS) cl_.api.clReleaseMemObject(bS);
-        if (bY) cl_.api.clReleaseMemObject(bY);
+    const size_t szX = (size_t)M * K * 4;
+    const size_t szQ = (size_t)N * K;
+    const size_t szS = (size_t)N * (K / 32) * 2;
+    const size_t szY = (size_t)M * N * 4;
+    if (!ensureClBuf(0, szX, CL_MEM_READ_ONLY) ||
+        !ensureClBuf(1, szQ, CL_MEM_READ_ONLY) ||
+        !ensureClBuf(2, szS, CL_MEM_READ_ONLY) ||
+        !ensureClBuf(3, szY, CL_MEM_WRITE_ONLY)) {
         return false;
     }
 
-    cl_.api.clSetKernelArg(cl_k_q8_, 0, sizeof(cl_mem), &bX);
-    cl_.api.clSetKernelArg(cl_k_q8_, 1, sizeof(cl_mem), &bQ);
-    cl_.api.clSetKernelArg(cl_k_q8_, 2, sizeof(cl_mem), &bS);
-    cl_.api.clSetKernelArg(cl_k_q8_, 3, sizeof(cl_mem), &bY);
+    cl_int err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[0], CL_FALSE, 0, szX, X, 0, nullptr, nullptr);
+    if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[1], CL_FALSE, 0, szQ, Wq, 0, nullptr, nullptr);
+    if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[2], CL_FALSE, 0, szS, Ws_fp16, 0, nullptr, nullptr);
+    if (err != CL_SUCCESS) return false;
+
+    cl_.api.clSetKernelArg(cl_k_q8_, 0, sizeof(cl_mem), &cl_buf_[0]);
+    cl_.api.clSetKernelArg(cl_k_q8_, 1, sizeof(cl_mem), &cl_buf_[1]);
+    cl_.api.clSetKernelArg(cl_k_q8_, 2, sizeof(cl_mem), &cl_buf_[2]);
+    cl_.api.clSetKernelArg(cl_k_q8_, 3, sizeof(cl_mem), &cl_buf_[3]);
     cl_.api.clSetKernelArg(cl_k_q8_, 4, sizeof(int), &M);
     cl_.api.clSetKernelArg(cl_k_q8_, 5, sizeof(int), &N);
     cl_.api.clSetKernelArg(cl_k_q8_, 6, sizeof(int), &K);
 
-    size_t gsz[2] = {(size_t)((N + 15) / 16 * 16), (size_t)((M + 15) / 16 * 16)};
-    size_t lsz[2] = {16, 16};
+    size_t gsz[2] = {(size_t)((((N + 3) / 4 + 15) / 16) * 16), (size_t)((((M + 3) / 4 + 3) / 4) * 4)};
+    size_t lsz[2] = {16, 4};
     err = cl_.api.clEnqueueNDRangeKernel(cl_.queue, cl_k_q8_, 2, nullptr, gsz, lsz, 0, nullptr, nullptr);
     if (err == CL_SUCCESS) {
-        err = cl_.api.clEnqueueReadBuffer(cl_.queue, bY, CL_TRUE, 0, (size_t)M * N * 4, Y, 0, nullptr, nullptr);
+        err = cl_.api.clEnqueueReadBuffer(cl_.queue, cl_buf_[3], CL_TRUE, 0, szY, Y, 0, nullptr, nullptr);
     }
-    cl_.api.clReleaseMemObject(bX);
-    cl_.api.clReleaseMemObject(bQ);
-    cl_.api.clReleaseMemObject(bS);
-    cl_.api.clReleaseMemObject(bY);
     return err == CL_SUCCESS;
 }
 
 bool GemmBackend::linearFp16Vulkan(const float* X, const uint16_t* W_fp16, const float* bias,
                                    float* Y, int M, int N, int K) {
     if (vk_p_fp16_.pipeline == VK_NULL_HANDLE) return false;
-    std::vector<uint16_t> x_h((size_t)M * K);
-    for (size_t i = 0; i < x_h.size(); ++i) x_h[i] = fp32ToFp16(X[i]);
+    const size_t x_cnt = (size_t)M * K;
+    x_fp16_scratch_.resize(x_cnt);
+    for (size_t i = 0; i < x_cnt; ++i) x_fp16_scratch_[i] = fp32ToFp16(X[i]);
     float dummy = 0.0f;
 
-    VkBufferObj bX, bW, bB, bY;
-    auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    auto props = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    if (!vk_.createBuffer(x_h.size() * 2, usage, props, bX) ||
-        !vk_.createBuffer((size_t)N * K * 2, usage, props, bW) ||
-        !vk_.createBuffer(bias ? (size_t)N * 4 : 4, usage, props, bB) ||
-        !vk_.createBuffer((size_t)M * N * 4, usage, props, bY)) {
-        vk_.destroyBuffer(bX); vk_.destroyBuffer(bW); vk_.destroyBuffer(bB); vk_.destroyBuffer(bY);
+    const size_t szX = x_cnt * 2;
+    const size_t szW = (size_t)N * K * 2;
+    const size_t szB = bias ? (size_t)N * 4 : 4;
+    const size_t szY = (size_t)M * N * 4;
+    if (!ensureVkBuf(0, szX) || !ensureVkBuf(1, szW) || !ensureVkBuf(2, szB) || !ensureVkBuf(3, szY)) {
         return false;
     }
-    std::memcpy(bX.mapped, x_h.data(), x_h.size() * 2);
-    std::memcpy(bW.mapped, W_fp16, (size_t)N * K * 2);
-    std::memcpy(bB.mapped, bias ? bias : &dummy, bias ? (size_t)N * 4 : 4);
+    std::memcpy(vk_buf_[0].mapped, x_fp16_scratch_.data(), szX);
+    std::memcpy(vk_buf_[1].mapped, W_fp16, szW);
+    std::memcpy(vk_buf_[2].mapped, bias ? bias : &dummy, szB);
 
     vk_.api.vkResetDescriptorPool(vk_.device, vk_.desc_pool, 0);
-    VkBuffer bufs[4] = {bX.buffer, bW.buffer, bB.buffer, bY.buffer};
-    VkDeviceSize szs[4] = {bX.size, bW.size, bB.size, bY.size};
+    VkBuffer bufs[4] = {vk_buf_[0].buffer, vk_buf_[1].buffer, vk_buf_[2].buffer, vk_buf_[3].buffer};
+    VkDeviceSize szs[4] = {szX, szW, szB, szY};
     VkDescriptorSet ds = vk_.bindBuffers(vk_p_fp16_, bufs, szs);
 
     uint32_t pc[4] = {(uint32_t)M, (uint32_t)N, (uint32_t)K, bias ? 1u : 0u};
@@ -632,34 +770,30 @@ bool GemmBackend::linearFp16Vulkan(const float* X, const uint16_t* W_fp16, const
         vk_.api.vkCmdBindPipeline(vk_.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_p_fp16_.pipeline);
         vk_.api.vkCmdBindDescriptorSets(vk_.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_p_fp16_.layout, 0, 1, &ds, 0, nullptr);
         vk_.api.vkCmdPushConstants(vk_.cmd, vk_p_fp16_.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, pc);
-        vk_.api.vkCmdDispatch(vk_.cmd, (uint32_t)((N + 15) / 16), (uint32_t)((M + 15) / 16), 1);
+        vk_.api.vkCmdDispatch(vk_.cmd, (uint32_t)(((N + 3) / 4 + 15) / 16), (uint32_t)(((M + 3) / 4 + 3) / 4), 1);
         ok = vk_.submitAndWait();
     }
-    if (ok) std::memcpy(Y, bY.mapped, (size_t)M * N * 4);
-    vk_.destroyBuffer(bX); vk_.destroyBuffer(bW); vk_.destroyBuffer(bB); vk_.destroyBuffer(bY);
+    if (ok) std::memcpy(Y, vk_buf_[3].mapped, szY);
     return ok;
 }
 
 bool GemmBackend::linearQ8Vulkan(const float* X, const int8_t* Wq, const uint16_t* Ws_fp16,
                                  float* Y, int M, int N, int K) {
     if (vk_p_q8_.pipeline == VK_NULL_HANDLE) return false;
-    VkBufferObj bX, bQ, bS, bY;
-    auto usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    auto props = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    if (!vk_.createBuffer((size_t)M * K * 4, usage, props, bX) ||
-        !vk_.createBuffer((size_t)N * K, usage, props, bQ) ||
-        !vk_.createBuffer((size_t)N * (K / 32) * 2, usage, props, bS) ||
-        !vk_.createBuffer((size_t)M * N * 4, usage, props, bY)) {
-        vk_.destroyBuffer(bX); vk_.destroyBuffer(bQ); vk_.destroyBuffer(bS); vk_.destroyBuffer(bY);
+    const size_t szX = (size_t)M * K * 4;
+    const size_t szQ = (size_t)N * K;
+    const size_t szS = (size_t)N * (K / 32) * 2;
+    const size_t szY = (size_t)M * N * 4;
+    if (!ensureVkBuf(0, szX) || !ensureVkBuf(1, szQ) || !ensureVkBuf(2, szS) || !ensureVkBuf(3, szY)) {
         return false;
     }
-    std::memcpy(bX.mapped, X, (size_t)M * K * 4);
-    std::memcpy(bQ.mapped, Wq, (size_t)N * K);
-    std::memcpy(bS.mapped, Ws_fp16, (size_t)N * (K / 32) * 2);
+    std::memcpy(vk_buf_[0].mapped, X, szX);
+    std::memcpy(vk_buf_[1].mapped, Wq, szQ);
+    std::memcpy(vk_buf_[2].mapped, Ws_fp16, szS);
 
     vk_.api.vkResetDescriptorPool(vk_.device, vk_.desc_pool, 0);
-    VkBuffer bufs[4] = {bX.buffer, bQ.buffer, bS.buffer, bY.buffer};
-    VkDeviceSize szs[4] = {bX.size, bQ.size, bS.size, bY.size};
+    VkBuffer bufs[4] = {vk_buf_[0].buffer, vk_buf_[1].buffer, vk_buf_[2].buffer, vk_buf_[3].buffer};
+    VkDeviceSize szs[4] = {szX, szQ, szS, szY};
     VkDescriptorSet ds = vk_.bindBuffers(vk_p_q8_, bufs, szs);
 
     uint32_t pc[4] = {(uint32_t)M, (uint32_t)N, (uint32_t)K, 0u};
@@ -668,11 +802,10 @@ bool GemmBackend::linearQ8Vulkan(const float* X, const int8_t* Wq, const uint16_
         vk_.api.vkCmdBindPipeline(vk_.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_p_q8_.pipeline);
         vk_.api.vkCmdBindDescriptorSets(vk_.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_p_q8_.layout, 0, 1, &ds, 0, nullptr);
         vk_.api.vkCmdPushConstants(vk_.cmd, vk_p_q8_.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, pc);
-        vk_.api.vkCmdDispatch(vk_.cmd, (uint32_t)((N + 15) / 16), (uint32_t)((M + 15) / 16), 1);
+        vk_.api.vkCmdDispatch(vk_.cmd, (uint32_t)(((N + 3) / 4 + 15) / 16), (uint32_t)(((M + 3) / 4 + 3) / 4), 1);
         ok = vk_.submitAndWait();
     }
-    if (ok) std::memcpy(Y, bY.mapped, (size_t)M * N * 4);
-    vk_.destroyBuffer(bX); vk_.destroyBuffer(bQ); vk_.destroyBuffer(bS); vk_.destroyBuffer(bY);
+    if (ok) std::memcpy(Y, vk_buf_[3].mapped, szY);
     return ok;
 }
 
