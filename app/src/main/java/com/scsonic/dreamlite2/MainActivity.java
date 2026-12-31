@@ -814,11 +814,9 @@ public class MainActivity extends AppCompatActivity {
         probeExecutor.execute(() -> {
             DreamLite2Engine.DeviceInfo info = DreamLite2Engine.detectDevice(getQnnLibDir());
             runOnUiThread(() -> {
-                String soc = (info.summary != null && info.summary.contains("|"))
-                        ? info.summary.split("\\|")[0].trim()
-                        : "SoC: Android ARM64";
+                String soc = (info.summary != null && !info.summary.isEmpty()) ? info.summary : "Android ARM64";
                 StringBuilder sb = new StringBuilder();
-                sb.append(soc).append("\n");
+                sb.append("SoC: ").append(soc).append("\n");
                 sb.append("OpenCL:\n  ").append(info.hasOpenCL ? info.openclDevice : "Unavailable").append("\n");
                 sb.append("Vulkan:\n  ").append(info.hasVulkan ? info.vulkanDevice : "Unavailable").append("\n");
                 sb.append("QNN NPU:\n  ").append(info.qnnStatus);

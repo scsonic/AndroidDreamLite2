@@ -67,13 +67,13 @@ public class DreamLite2Engine {
     public static DeviceInfo detectDevice(String qnnLibDir) {
         String raw = DreamLite2Native.nativeDetectDevice(qnnLibDir == null ? "" : qnnLibDir);
         DeviceInfo info = new DeviceInfo();
-        String[] parts = raw.split("\\|", -1);
+        String[] parts = raw.split("\n", -1);
         if (parts.length >= 8) {
             info.recommendedBackend = Integer.parseInt(parts[0]);
             info.hasQnn = "1".equals(parts[1]);
             info.hasOpenCL = "1".equals(parts[2]);
             info.hasVulkan = "1".equals(parts[3]);
-            info.summary = parts[4];
+            info.summary = parts[4]; // SoC model
             info.qnnStatus = parts[5];
             info.openclDevice = parts[6];
             info.vulkanDevice = parts[7];

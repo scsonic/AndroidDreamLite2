@@ -32,14 +32,15 @@ Java_com_scsonic_dreamlite2_engine_DreamLite2Native_nativeDetectDevice(
         JNIEnv* env, jclass, jstring jQnnDir) {
     std::string qnnDir = jstrToStd(env, jQnnDir);
     auto info = dl2::detectDeviceEnvironment(qnnDir);
-    // Return pipe-delimited string: recommended|hasQnn|hasOpenCL|hasVulkan|summary|qnnStatus|openclDev|vulkanDev
-    std::string res = std::to_string((int)info.recommended) + "|" +
-                      (info.has_qnn_htp ? "1" : "0") + "|" +
-                      (info.has_opencl ? "1" : "0") + "|" +
-                      (info.has_vulkan ? "1" : "0") + "|" +
-                      info.summary + "|" +
-                      info.qnn_status + "|" +
-                      info.opencl_device + "|" +
+    // Return newline-delimited fields so '|' inside summary never collides
+    std::string soc = info.soc_model.empty() ? "Android ARM64" : info.soc_model;
+    std::string res = std::to_string((int)info.recommended) + "\n" +
+                      (info.has_qnn_htp ? "1" : "0") + "\n" +
+                      (info.has_opencl ? "1" : "0") + "\n" +
+                      (info.has_vulkan ? "1" : "0") + "\n" +
+                      soc + "\n" +
+                      info.qnn_status + "\n" +
+                      info.opencl_device + "\n" +
                       info.vulkan_device;
     return env->NewStringUTF(res.c_str());
 }
