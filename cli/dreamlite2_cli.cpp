@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
     std::string model_dir = "models_asft";
     std::string prompt = "A cute shiba inu wearing a red scarf in snowy Kyoto, cinematic photography";
     std::string out_path = "out.ppm";
-    int width = 512, height = 512, steps = 4, backend = 1, threads = 8;
+    int width = 512, height = 512, steps = 4, backend = 1, threads = 8, dit_prec = 0;
     uint64_t seed = 42;
     std::vector<std::string> ref_paths;
 
@@ -48,6 +48,7 @@ int main(int argc, char** argv) {
         else if (a == "--seed" && i + 1 < argc) seed = std::strtoull(argv[++i], nullptr, 10);
         else if (a == "--backend" && i + 1 < argc) backend = std::atoi(argv[++i]);
         else if (a == "--threads" && i + 1 < argc) threads = std::atoi(argv[++i]);
+        else if (a == "--q8") dit_prec = 1;
         else if (a == "--ref" && i + 1 < argc) ref_paths.push_back(argv[++i]);
         else if (a == "--bench") {
             auto info = dl2::detectDeviceEnvironment("");
@@ -57,7 +58,7 @@ int main(int argc, char** argv) {
     }
 
     dl2::DreamLite2Pipeline pipe;
-    if (!pipe.load(model_dir, static_cast<dl2::ComputeBackend>(backend), "", threads, true)) {
+    if (!pipe.load(model_dir, static_cast<dl2::ComputeBackend>(backend), "", threads, true, dit_prec)) {
         fprintf(stderr, "Failed to load pipeline from %s\n", model_dir.c_str());
         return 1;
     }

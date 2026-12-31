@@ -83,13 +83,14 @@ ASFT 模型託管位置：[huggingface.co/evankuo/ASFT](https://huggingface.co/e
 - **雙槽非同步分層預取 (`2-Slot Async RingStreamer`)**：背景執行緒預讀下一層權重並交錯釋放 Page Cache，隱藏磁碟 I/O
 - **持久執行緒池 (`Dl2ThreadPool`)**：消除每次 `Conv2d` / `GEMM` / `Attention` 重複建立與銷毀執行緒的開銷
 - **動態異質多引擎並聯 (`AUTO`)**：高通平台並聯 **QNN NPU + OpenCL GPU**，Mali / Tensor 平台並聯 **OpenCL GPU + NEON CPU**（EMA 動態切分比例）
-- **QNN HTP NPU `kHmxTileN=1024` + ARM64 NEON FP16 打包**
+- **QNN HTP NPU `BURST` 滿速 + `rpcmem` ION 零拷貝 (`MEMHANDLE`) + 精準形狀 HMX Graphs（同步支援 `W16A16` & `W8A16`）**：`W16A16` GEMM 飆破 **`1,034.6 GFLOPS`（1.03 TFLOPS、`0.66 ms`）**、`W8A16` 達 **`723.8 GFLOPS`（`0.94 ms`）**，比原本 QNN NPU 快 **8.1×**！
 
 | 裝置（SoC / RAM） | Backend | **T2I `1024×1024`**（DiT / VAE / **Total**） | **藍線貓耳修圖 `1024×1024`**（DiT / **Total**） | 相比優化前加速 |
 | :--- | :--- | :---: | :---: | :---: |
 | **QCS8550** (SD 8 Gen 2 · 16 GB) | **OpenCL** (Adreno 740) | DiT `42.59s` · VAE `18.20s` · **`66.85s`（1m 07s）** | — | **`1.77×`**（`118.3s → 66.9s`） |
-| **QCS8550** (SD 8 Gen 2 · 16 GB) | **Hybrid AUTO** (QNN NPU + OpenCL) | DiT `54.83s` · VAE `18.09s` · **`75.85s`（1m 16s）** | DiT `93.75s` · **`133.62s`（2m 14s）** | **`1.71×`**（`227.9s → 133.6s`） |
-| **QCS8550** (SD 8 Gen 2 · 16 GB) | **QNN HTP NPU** (Hexagon V73) | DiT `56.83s` · VAE `18.47s` · **`78.19s`（1m 18s）** | — | **`1.68×`**（`131.1s → 78.2s`） |
+| **QCS8550** (SD 8 Gen 2 · 16 GB) | **QNN HTP NPU**（`BURST` + ION 零拷貝，`W16A16`） | DiT `48.68s` · VAE `16.90s` · **`68.53s`（1m 09s）** | DiT `83.31s` · **`120.57s`（2m 01s）** | **`2.05×`**（`247.2s → 120.6s`） |
+| **QCS8550** (SD 8 Gen 2 · 16 GB) | **QNN HTP NPU**（`BURST` + ION 零拷貝，**`W8A16`**） | DiT `50.17s` · VAE `17.93s` · **`71.05s`（1m 11s）** | — | **`723.8 GFLOPS`**（`21.0×` CPU） |
+| **QCS8550** (SD 8 Gen 2 · 16 GB) | **Hybrid AUTO** (QNN NPU + OpenCL) | DiT `53.43s` · VAE `17.17s` · **`73.49s`（1m 13s）** | DiT `93.75s` · **`133.62s`（2m 14s）** | **`1.71×`**（`227.9s → 133.6s`） |
 | **Google Pixel 7** (Tensor G2 · 8 GB) | **Hybrid AUTO** (Mali-G710 UMA 零拷貝 + CPU) | DiT `115.65s` · VAE `33.95s` · **`154.50s`（2m 35s）** | DiT `278.92s` · **`367.06s`（6m 07s）** | **`1.98×`**（`306.5s → 154.5s`） |
 | **Galaxy A22 5G** (MT6833 · **4 GB RAM**) | **Hybrid AUTO** (Mali-G57 UMA 零拷貝 + CPU) | DiT `206.57s` · VAE `77.84s` · **`296.83s`（4m 57s）** | *（`1024×1024` 全程 0 OOM）* | **`2.13×–2.38×`**（`631s/705s → 296.8s`） |
 

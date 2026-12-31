@@ -168,6 +168,7 @@ std::string runBackendGemmBenchmark(const std::string& qnnLibDir, int M, int N, 
 
     benchQ8("OpenCL", ComputeBackend::OPENCL);
     benchQ8("Vulkan", ComputeBackend::VULKAN);
+    benchQ8("QNN NPU", ComputeBackend::QNN_NPU);
 
     snprintf(line, sizeof(line), "FASTEST|%s|%.2f ms\n", best_label.c_str(), best_ms);
     ss << line;

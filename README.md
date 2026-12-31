@@ -83,13 +83,14 @@ All timings below were measured **100% on-device** (`4-step CFG-free`, `W16A16`,
 - **2-Slot Double-Buffered Async Layer Prefetcher** (`pread` + `posix_fadvise` overlapped with compute)
 - **Persistent `Dl2ThreadPool`** (zero per-call thread spawn/join overhead across Full/Linear/Cross-Attention, VAE, and NEON GEMM)
 - **Dynamic Heterogeneous Multi-Engine `AUTO`** (concurrent **QNN NPU + OpenCL GPU** on Qualcomm, or **OpenCL GPU + NEON CPU** with EMA load-balancing on Mali/Tensor)
-- **QNN HTP NPU `kHmxTileN=1024` + NEON FP16 Packing**
+- **QNN HTP NPU `BURST` + `rpcmem` ION Zero-Copy (`MEMHANDLE`) + Exact-Shape HMX Graphs (`W16A16` & `W8A16`)**: `1,034.6 GFLOPS` (`1.03 TFLOPS`, `0.66 ms`) for `W16A16` and `723.8 GFLOPS` (`0.94 ms`) for `W8A16` (`23.75×` CPU, `8.1×` over previous QNN NPU!)
 
 | Device (SoC / RAM) | Backend | **T2I `1024×1024`** (DiT / VAE / **Total**) | **Cat-Ears Edit `1024×1024`** (DiT / **Total**) | Speedup vs Baseline |
 | :--- | :--- | :---: | :---: | :---: |
 | **QCS8550** (SD 8 Gen 2 · 16 GB) | **OpenCL** (Adreno 740) | DiT `42.59s` · VAE `18.20s` · **`66.85s` (1m 07s)** | — | **`1.77×`** (`118.3s → 66.9s`) |
-| **QCS8550** (SD 8 Gen 2 · 16 GB) | **Hybrid AUTO** (QNN NPU + OpenCL) | DiT `54.83s` · VAE `18.09s` · **`75.85s` (1m 16s)** | DiT `93.75s` · **`133.62s` (2m 14s)** | **`1.71×`** (`227.9s → 133.6s`) |
-| **QCS8550** (SD 8 Gen 2 · 16 GB) | **QNN HTP NPU** (Hexagon V73) | DiT `56.83s` · VAE `18.47s` · **`78.19s` (1m 18s)** | — | **`1.68×`** (`131.1s → 78.2s`) |
+| **QCS8550** (SD 8 Gen 2 · 16 GB) | **QNN HTP NPU** (`BURST` + ION Zero-Copy, `W16A16`) | DiT `48.68s` · VAE `16.90s` · **`68.53s` (1m 09s)** | DiT `83.31s` · **`120.57s` (2m 01s)** | **`2.05×`** (`247.2s → 120.6s`) |
+| **QCS8550** (SD 8 Gen 2 · 16 GB) | **QNN HTP NPU** (`BURST` + ION Zero-Copy, **`W8A16`**) | DiT `50.17s` · VAE `17.93s` · **`71.05s` (1m 11s)** | — | **`723.8 GFLOPS`** (`21.0×` CPU) |
+| **QCS8550** (SD 8 Gen 2 · 16 GB) | **Hybrid AUTO** (QNN NPU + OpenCL) | DiT `53.43s` · VAE `17.17s` · **`73.49s` (1m 13s)** | DiT `93.75s` · **`133.62s` (2m 14s)** | **`1.71×`** (`227.9s → 133.6s`) |
 | **Google Pixel 7** (Tensor G2 · 8 GB) | **Hybrid AUTO** (Mali-G710 UMA Zero-Copy + CPU) | DiT `115.65s` · VAE `33.95s` · **`154.50s` (2m 35s)** | DiT `278.92s` · **`367.06s` (6m 07s)** | **`1.98×`** (`306.5s → 154.5s`) |
 | **Galaxy A22 5G** (MT6833 · **4 GB RAM**) | **Hybrid AUTO** (Mali-G57 UMA Zero-Copy + CPU) | DiT `206.57s` · VAE `77.84s` · **`296.83s` (4m 57s)** | *(0 OOM even at `1024×1024`)* | **`2.13×–2.38×`** (`631s/705s → 296.8s`) |
 

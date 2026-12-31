@@ -4,8 +4,11 @@
 #include "vk_shaders_spv.h"
 
 #include <QNN/QnnInterface.h>
+#include <QNN/QnnMem.h>
 #include <QNN/QnnOpDef.h>
 #include <QNN/QnnTypes.h>
+#include <QNN/HTP/QnnHtpDevice.h>
+#include <QNN/HTP/QnnHtpPerfInfrastructure.h>
 
 #include <algorithm>
 #include <chrono>
@@ -27,8 +30,10 @@ namespace dl2 {
 
 namespace {
 
-constexpr int kHmxTileM = 256;
+constexpr int kHmxTileM = 512;
 constexpr int kHmxTileN = 1024;
+constexpr int kRpcMemHeapSystem = 25;
+constexpr uint32_t kRpcMemDefaultFlags = 1;
 
 std::string getSysProp(const char* key) {
 #if defined(__ANDROID__)
@@ -569,14 +574,36 @@ void GemmBackend::destroy() {
 
     if (qnn_api_) {
         const auto* api = static_cast<const QNN_INTERFACE_VER_TYPE*>(qnn_api_);
+        for (auto& s : qnn_graphs_) {
+            auto freeBuf = [&](QnnMemBuf& b) {
+                if (b.mem_handle && api->memDeRegister) {
+                    Qnn_MemHandle_t mh = b.mem_handle;
+                    api->memDeRegister(&mh, 1);
+                }
+                if (b.fd >= 0 && b.ptr && rpcmem_free_) rpcmem_free_(b.ptr);
+                b.ptr = nullptr; b.fd = -1; b.mem_handle = nullptr;
+                b.fallback_vec.clear();
+            };
+            freeBuf(s.bx); freeBuf(s.bw); freeBuf(s.by);
+        }
+        if (qnn_has_power_cfg_ && qnn_perf_destroy_fn_) {
+            auto destroyPwr = reinterpret_cast<QnnHtpPerfInfrastructure_DestroyPowerConfigIdFn_t>(qnn_perf_destroy_fn_);
+            destroyPwr(qnn_power_cfg_id_);
+        }
         if (qnn_ctx_ && api->contextFree) api->contextFree(qnn_ctx_, nullptr);
         if (qnn_device_ && api->deviceFree) api->deviceFree(qnn_device_);
         if (qnn_backend_ && api->backendFree) api->backendFree(qnn_backend_);
     }
     qnn_graphs_.clear();
     qnn_ctx_ = qnn_device_ = qnn_backend_ = nullptr;
+    qnn_perf_destroy_fn_ = nullptr;
+    qnn_power_cfg_id_ = 0;
+    qnn_has_power_cfg_ = false;
+    qnn_zero_copy_ = false;
     qnn_api_ = nullptr;
     if (qnn_lib_) { dlclose(qnn_lib_); qnn_lib_ = nullptr; }
+    if (rpc_lib_) { dlclose(rpc_lib_); rpc_lib_ = nullptr; }
+    rpcmem_alloc_ = nullptr; rpcmem_free_ = nullptr; rpcmem_to_fd_ = nullptr;
     qnn_ready_ = false;
     active_ = ComputeBackend::CPU;
 }
@@ -653,12 +680,118 @@ bool GemmBackend::initQnnHtp(const std::string& qnnLibDir, bool verbose) {
     if (api->contextCreate(backend, device, nullptr, &ctx) != QNN_SUCCESS) { destroy(); return false; }
     qnn_ctx_ = ctx;
 
-    auto buildHmx = [&](const char* name, int K) -> bool {
+    // 1. Enable HTP BURST Power Config (max clock, disable sleep, 100us RPC latency, 9999us polling, 300ms HMX keepalive)
+    bool burst_ok = false;
+    if (api->deviceGetInfrastructure) {
+        QnnDevice_Infrastructure_t devInfra = nullptr;
+        if (api->deviceGetInfrastructure(&devInfra) == QNN_SUCCESS && devInfra) {
+            auto* htpInfra = reinterpret_cast<QnnHtpDevice_Infrastructure_t*>(devInfra);
+            if (htpInfra->infraType == QNN_HTP_DEVICE_INFRASTRUCTURE_TYPE_PERF) {
+                auto& perf = htpInfra->perfInfra;
+                uint32_t pwrId = 0;
+                if (perf.createPowerConfigId && perf.setPowerConfig &&
+                    perf.createPowerConfigId(0, 0, &pwrId) == QNN_SUCCESS) {
+                    qnn_power_cfg_id_ = pwrId;
+                    qnn_has_power_cfg_ = true;
+                    qnn_perf_destroy_fn_ = reinterpret_cast<void*>(perf.destroyPowerConfigId);
+
+                    QnnHtpPerfInfrastructure_PowerConfig_t dcvs = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
+                    dcvs.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_DCVS_V3;
+                    dcvs.dcvsV3Config.contextId = pwrId;
+                    dcvs.dcvsV3Config.setDcvsEnable = 1;
+                    dcvs.dcvsV3Config.dcvsEnable = 0; // Lock BURST (disable down-clocking)
+                    dcvs.dcvsV3Config.powerMode = QNN_HTP_PERF_INFRASTRUCTURE_POWERMODE_PERFORMANCE_MODE;
+                    dcvs.dcvsV3Config.setSleepLatency = 1;
+                    dcvs.dcvsV3Config.sleepLatency = 40;
+                    dcvs.dcvsV3Config.setSleepDisable = 1;
+                    dcvs.dcvsV3Config.sleepDisable = 1;
+                    dcvs.dcvsV3Config.setBusParams = 1;
+                    dcvs.dcvsV3Config.busVoltageCornerMin = DCVS_VOLTAGE_VCORNER_MAX_VOLTAGE_CORNER;
+                    dcvs.dcvsV3Config.busVoltageCornerTarget = DCVS_VOLTAGE_VCORNER_MAX_VOLTAGE_CORNER;
+                    dcvs.dcvsV3Config.busVoltageCornerMax = DCVS_VOLTAGE_VCORNER_MAX_VOLTAGE_CORNER;
+                    dcvs.dcvsV3Config.setCoreParams = 1;
+                    dcvs.dcvsV3Config.coreVoltageCornerMin = DCVS_VOLTAGE_VCORNER_MAX_VOLTAGE_CORNER;
+                    dcvs.dcvsV3Config.coreVoltageCornerTarget = DCVS_VOLTAGE_VCORNER_MAX_VOLTAGE_CORNER;
+                    dcvs.dcvsV3Config.coreVoltageCornerMax = DCVS_VOLTAGE_VCORNER_MAX_VOLTAGE_CORNER;
+
+                    QnnHtpPerfInfrastructure_PowerConfig_t rpcLat = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
+                    rpcLat.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_RPC_CONTROL_LATENCY;
+                    rpcLat.rpcControlLatencyConfig = 100;
+
+                    QnnHtpPerfInfrastructure_PowerConfig_t rpcPoll = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
+                    rpcPoll.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_RPC_POLLING_TIME;
+                    rpcPoll.rpcPollingTimeConfig = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_MAX_RPC_POLLING_TIME;
+
+                    QnnHtpPerfInfrastructure_PowerConfig_t hmxTmo = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIG_INIT;
+                    hmxTmo.option = QNN_HTP_PERF_INFRASTRUCTURE_POWER_CONFIGOPTION_HMX_TIMEOUT_INTERVAL_US;
+                    hmxTmo.hmxTimeoutIntervalUsConfig = 300000;
+
+                    const QnnHtpPerfInfrastructure_PowerConfig_t* cfgs[] = {&dcvs, &rpcLat, &rpcPoll, &hmxTmo, nullptr};
+                    if (perf.setPowerConfig(pwrId, cfgs) == QNN_SUCCESS) {
+                        burst_ok = true;
+                    } else {
+                        // Retry with DCVS + RPC latency only (older CDSP firmware compatibility)
+                        const QnnHtpPerfInfrastructure_PowerConfig_t* fallback_cfgs[] = {&dcvs, &rpcLat, nullptr};
+                        burst_ok = (perf.setPowerConfig(pwrId, fallback_cfgs) == QNN_SUCCESS);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Load libcdsprpc.so for true CDSP zero-copy ION shared memory (MEMHANDLE)
+    const char* rpc_paths[] = {"libcdsprpc.so", "/vendor/lib64/libcdsprpc.so", "/system/vendor/lib64/libcdsprpc.so"};
+    for (const char* rp : rpc_paths) {
+        rpc_lib_ = dlopen(rp, RTLD_NOW | RTLD_LOCAL);
+        if (rpc_lib_) break;
+    }
+    if (rpc_lib_) {
+        rpcmem_alloc_ = reinterpret_cast<void* (*)(int, uint32_t, int)>(dlsym(rpc_lib_, "rpcmem_alloc"));
+        rpcmem_free_  = reinterpret_cast<void (*)(void*)>(dlsym(rpc_lib_, "rpcmem_free"));
+        rpcmem_to_fd_ = reinterpret_cast<int (*)(void*)>(dlsym(rpc_lib_, "rpcmem_to_fd"));
+    }
+
+    auto allocQnnBuf = [&](QnnMemBuf& b, uint32_t* dims) {
+        size_t elems = (size_t)dims[0] * dims[1] * dims[2] * dims[3];
+        b.bytes = elems * sizeof(uint16_t);
+        if (rpcmem_alloc_ && rpcmem_free_ && rpcmem_to_fd_ && api->memRegister) {
+            void* p = rpcmem_alloc_(kRpcMemHeapSystem, kRpcMemDefaultFlags, (int)b.bytes);
+            if (p) {
+                int fd = rpcmem_to_fd_(p);
+                if (fd >= 0) {
+                    Qnn_MemDescriptor_t desc = QNN_MEM_DESCRIPTOR_INIT;
+                    desc.memShape.numDim = 4;
+                    desc.memShape.dimSize = dims;
+                    desc.dataType = QNN_DATATYPE_FLOAT_16;
+                    desc.memType = QNN_MEM_TYPE_ION;
+                    desc.ionInfo.fd = fd;
+                    Qnn_MemHandle_t mh = nullptr;
+                    if (api->memRegister(ctx, &desc, 1, &mh) == QNN_SUCCESS && mh) {
+                        b.ptr = static_cast<uint16_t*>(p);
+                        b.fd = fd;
+                        b.mem_handle = mh;
+                        std::memset(b.ptr, 0, b.bytes);
+                        qnn_zero_copy_ = true;
+                        return;
+                    }
+                }
+                rpcmem_free_(p);
+            }
+        }
+        // Fallback: persistent pre-allocated host buffer (zero per-call malloc)
+        b.fallback_vec.assign(elems, 0);
+        b.ptr = b.fallback_vec.data();
+        b.fd = -1;
+        b.mem_handle = nullptr;
+    };
+
+    // 3. Build Exact-Shape HMX Graphs (0% zero-padding waste on DreamLite2 DiT!)
+    auto buildHmx = [&](const char* name, int M, int N, int K) -> bool {
         Qnn_GraphHandle_t g = nullptr;
         if (api->graphCreate(ctx, name, nullptr, &g) != QNN_SUCCESS) return false;
-        uint32_t dX[4] = {1, 1, (uint32_t)kHmxTileM, (uint32_t)K};
-        uint32_t dW[4] = {1, 1, (uint32_t)kHmxTileN, (uint32_t)K};
-        uint32_t dY[4] = {1, 1, (uint32_t)kHmxTileM, (uint32_t)kHmxTileN};
+        uint32_t dX[4] = {1, 1, (uint32_t)M, (uint32_t)K};
+        uint32_t dW[4] = {1, 1, (uint32_t)N, (uint32_t)K};
+        uint32_t dY[4] = {1, 1, (uint32_t)M, (uint32_t)N};
 
         auto makeT = [](const char* tn, Qnn_TensorType_t tt, uint32_t* dims) {
             Qnn_Tensor_t t = QNN_TENSOR_INIT;
@@ -699,19 +832,31 @@ bool GemmBackend::initQnnHtp(const std::string& qnnLibDir, bool verbose) {
             api->graphFinalize(g, nullptr, nullptr) != QNN_SUCCESS) return false;
 
         QnnGraphSlot slot;
-        slot.K = K; slot.graph = g;
+        slot.M = M; slot.N = N; slot.K = K;
+        slot.graph = g;
         slot.id_x = tX.v1.id; slot.id_w = tW.v1.id; slot.id_y = tY.v1.id;
-        qnn_graphs_.push_back(slot);
+        allocQnnBuf(slot.bx, dX);
+        allocQnnBuf(slot.bw, dW);
+        allocQnnBuf(slot.by, dY);
+        qnn_graphs_.push_back(std::move(slot));
         return true;
     };
 
-    // Reusable HMX graphs for DreamLite2 DiT (K=1152, K=2880)
-    if (!buildHmx("dl2_hmx_1152", 1152) || !buildHmx("dl2_hmx_2880", 2880)) {
+    // Exact shapes for all DreamLite2 DiT layers (W16A16 & W8A16):
+    //   512 x 1152 x 1152 (Q/K/V/O attn1 & attn2)
+    //   512 x 2880 x 1152 (FFN fc1)
+    //   512 x 1152 x 2880 (FFN fc2)
+    if (!buildHmx("dl2_hmx_1152x1152", kHmxTileM, 1152, 1152) ||
+        !buildHmx("dl2_hmx_2880x1152", kHmxTileM, 2880, 1152) ||
+        !buildHmx("dl2_hmx_1152x2880", kHmxTileM, 1152, 2880)) {
         destroy();
         return false;
     }
     qnn_ready_ = true;
-    if (verbose) printf("[GemmBackend] QNN HTP NPU ready (%s), compiled HMX graphs K={1152,2880}\n", loaded.c_str());
+    if (verbose) {
+        printf("[GemmBackend] QNN HTP NPU ready (%s): BURST=%d, ZeroCopyION=%d, exact HMX graphs={(512,1152,1152),(512,2880,1152),(512,1152,2880)}\n",
+               loaded.c_str(), burst_ok ? 1 : 0, qnn_zero_copy_ ? 1 : 0);
+    }
     return true;
 }
 
@@ -992,32 +1137,49 @@ bool GemmBackend::linearQ8Vulkan(const float* X, const int8_t* Wq, const uint16_
 bool GemmBackend::linearFp16Qnn(const float* X, const uint16_t* W_fp16, const float* bias,
                                 float* Y, int M, int N, int K) {
     if (!qnn_ready_) return false;
-    const QnnGraphSlot* slot = nullptr;
-    for (const auto& s : qnn_graphs_) {
-        if (s.K == K) { slot = &s; break; }
+    QnnGraphSlot* slot = nullptr;
+    for (auto& s : qnn_graphs_) {
+        if (s.N == N && s.K == K) { slot = &s; break; }
     }
     if (!slot) return false;
 
     const auto* api = static_cast<const QNN_INTERFACE_VER_TYPE*>(qnn_api_);
-    std::vector<uint16_t> x_tile((size_t)kHmxTileM * K, 0);
-    std::vector<uint16_t> w_tile((size_t)kHmxTileN * K, 0);
-    std::vector<uint16_t> y_tile((size_t)kHmxTileM * kHmxTileN, 0);
+    uint32_t dX[4] = {1, 1, (uint32_t)slot->M, (uint32_t)K};
+    uint32_t dW[4] = {1, 1, (uint32_t)N, (uint32_t)K};
+    uint32_t dY[4] = {1, 1, (uint32_t)slot->M, (uint32_t)N};
 
-    uint32_t dX[4] = {1, 1, (uint32_t)kHmxTileM, (uint32_t)K};
-    uint32_t dW[4] = {1, 1, (uint32_t)kHmxTileN, (uint32_t)K};
-    uint32_t dY[4] = {1, 1, (uint32_t)kHmxTileM, (uint32_t)kHmxTileN};
+    // Copy W_fp16 ONCE into persistent zero-copy ION buffer (exact shape: 0% padding waste!)
+    std::memcpy(slot->bw.ptr, W_fp16, (size_t)N * K * sizeof(uint16_t));
 
-    for (int n0 = 0; n0 < N; n0 += kHmxTileN) {
-        const int cur_n = std::min(kHmxTileN, N - n0);
-        std::memcpy(w_tile.data(), W_fp16 + (size_t)n0 * K, (size_t)cur_n * K * 2);
-        if (cur_n < kHmxTileN) {
-            std::memset(w_tile.data() + (size_t)cur_n * K, 0, (size_t)(kHmxTileN - cur_n) * K * 2);
+    auto bindBuf = [](Qnn_Tensor_t& t, uint32_t id, const char* name, Qnn_TensorType_t tt,
+                      uint32_t* dims, QnnMemBuf& buf) {
+        t = QNN_TENSOR_INIT;
+        t.version = QNN_TENSOR_VERSION_1;
+        t.v1.id = id; t.v1.name = name; t.v1.type = tt;
+        t.v1.dataFormat = QNN_TENSOR_DATA_FORMAT_FLAT_BUFFER;
+        t.v1.dataType = QNN_DATATYPE_FLOAT_16;
+        t.v1.rank = 4; t.v1.dimensions = dims;
+        if (buf.mem_handle) {
+            t.v1.memType = QNN_TENSORMEMTYPE_MEMHANDLE;
+            t.v1.memHandle = buf.mem_handle;
+        } else {
+            t.v1.memType = QNN_TENSORMEMTYPE_RAW;
+            t.v1.clientBuf = {buf.ptr, (uint32_t)buf.bytes};
         }
-        for (int m0 = 0; m0 < M; m0 += kHmxTileM) {
-            const int cur_m = std::min(kHmxTileM, M - m0);
-            for (int r = 0; r < cur_m; ++r) {
+    };
+
+    Qnn_Tensor_t ins[2], out;
+    bindBuf(ins[0], slot->id_x, "X", QNN_TENSOR_TYPE_APP_WRITE, dX, slot->bx);
+    bindBuf(ins[1], slot->id_w, "W", QNN_TENSOR_TYPE_APP_WRITE, dW, slot->bw);
+    bindBuf(out,    slot->id_y, "Y", QNN_TENSOR_TYPE_APP_READ,  dY, slot->by);
+
+    for (int m0 = 0; m0 < M; m0 += slot->M) {
+        const int cur_m = std::min(slot->M, M - m0);
+        // Parallel NEON fp32 -> fp16 directly into zero-copy ION X buffer
+        Dl2ThreadPool::global().parallelFor(cur_m, [&](int r0, int r1) {
+            for (int r = r0; r < r1; ++r) {
                 const float* src = X + (size_t)(m0 + r) * K;
-                uint16_t* dst = x_tile.data() + (size_t)r * K;
+                uint16_t* dst = slot->bx.ptr + (size_t)r * K;
                 int k = 0;
 #if defined(DL2_HAS_NEON_FP16)
                 for (; k + 7 < K; k += 8) {
@@ -1028,48 +1190,30 @@ bool GemmBackend::linearFp16Qnn(const float* X, const uint16_t* W_fp16, const fl
 #endif
                 for (; k < K; ++k) dst[k] = fp32ToFp16(src[k]);
             }
-            if (cur_m < kHmxTileM) {
-                std::memset(x_tile.data() + (size_t)cur_m * K, 0, (size_t)(kHmxTileM - cur_m) * K * 2);
-            }
+        });
+        if (cur_m < slot->M) {
+            std::memset(slot->bx.ptr + (size_t)cur_m * K, 0, (size_t)(slot->M - cur_m) * K * 2);
+        }
 
-            Qnn_Tensor_t ins[2] = {QNN_TENSOR_INIT, QNN_TENSOR_INIT};
-            ins[0].version = QNN_TENSOR_VERSION_1; ins[0].v1.id = slot->id_x; ins[0].v1.name = "X";
-            ins[0].v1.type = QNN_TENSOR_TYPE_APP_WRITE; ins[0].v1.dataFormat = QNN_TENSOR_DATA_FORMAT_FLAT_BUFFER;
-            ins[0].v1.dataType = QNN_DATATYPE_FLOAT_16; ins[0].v1.rank = 4; ins[0].v1.dimensions = dX;
-            ins[0].v1.memType = QNN_TENSORMEMTYPE_RAW;
-            ins[0].v1.clientBuf = {x_tile.data(), (uint32_t)(x_tile.size() * 2)};
+        if (api->graphExecute(slot->graph, ins, 2, &out, 1, nullptr, nullptr) != QNN_SUCCESS) {
+            return false;
+        }
 
-            ins[1].version = QNN_TENSOR_VERSION_1; ins[1].v1.id = slot->id_w; ins[1].v1.name = "W";
-            ins[1].v1.type = QNN_TENSOR_TYPE_APP_WRITE; ins[1].v1.dataFormat = QNN_TENSOR_DATA_FORMAT_FLAT_BUFFER;
-            ins[1].v1.dataType = QNN_DATATYPE_FLOAT_16; ins[1].v1.rank = 4; ins[1].v1.dimensions = dW;
-            ins[1].v1.memType = QNN_TENSORMEMTYPE_RAW;
-            ins[1].v1.clientBuf = {w_tile.data(), (uint32_t)(w_tile.size() * 2)};
-
-            Qnn_Tensor_t out = QNN_TENSOR_INIT;
-            out.version = QNN_TENSOR_VERSION_1; out.v1.id = slot->id_y; out.v1.name = "Y";
-            out.v1.type = QNN_TENSOR_TYPE_APP_READ; out.v1.dataFormat = QNN_TENSOR_DATA_FORMAT_FLAT_BUFFER;
-            out.v1.dataType = QNN_DATATYPE_FLOAT_16; out.v1.rank = 4; out.v1.dimensions = dY;
-            out.v1.memType = QNN_TENSORMEMTYPE_RAW;
-            out.v1.clientBuf = {y_tile.data(), (uint32_t)(y_tile.size() * 2)};
-
-            if (api->graphExecute(slot->graph, ins, 2, &out, 1, nullptr, nullptr) != QNN_SUCCESS) {
-                return false;
-            }
-
-            for (int r = 0; r < cur_m; ++r) {
-                float* yp = Y + (size_t)(m0 + r) * N + n0;
-                const uint16_t* yt = y_tile.data() + (size_t)r * kHmxTileN;
+        // Parallel NEON fp16 -> fp32 (+ bias) directly from zero-copy ION Y buffer
+        Dl2ThreadPool::global().parallelFor(cur_m, [&](int r0, int r1) {
+            for (int r = r0; r < r1; ++r) {
+                float* yp = Y + (size_t)(m0 + r) * N;
+                const uint16_t* yt = slot->by.ptr + (size_t)r * N;
                 int c = 0;
 #if defined(DL2_HAS_NEON_FP16)
                 if (bias) {
-                    const float* bp = bias + n0;
-                    for (; c + 7 < cur_n; c += 8) {
+                    for (; c + 7 < N; c += 8) {
                         float16x8_t vh = vld1q_f16(reinterpret_cast<const __fp16*>(yt + c));
-                        vst1q_f32(yp + c,     vaddq_f32(vcvt_f32_f16(vget_low_f16(vh)),  vld1q_f32(bp + c)));
-                        vst1q_f32(yp + c + 4, vaddq_f32(vcvt_f32_f16(vget_high_f16(vh)), vld1q_f32(bp + c + 4)));
+                        vst1q_f32(yp + c,     vaddq_f32(vcvt_f32_f16(vget_low_f16(vh)),  vld1q_f32(bias + c)));
+                        vst1q_f32(yp + c + 4, vaddq_f32(vcvt_f32_f16(vget_high_f16(vh)), vld1q_f32(bias + c + 4)));
                     }
                 } else {
-                    for (; c + 7 < cur_n; c += 8) {
+                    for (; c + 7 < N; c += 8) {
                         float16x8_t vh = vld1q_f16(reinterpret_cast<const __fp16*>(yt + c));
                         vst1q_f32(yp + c,     vcvt_f32_f16(vget_low_f16(vh)));
                         vst1q_f32(yp + c + 4, vcvt_f32_f16(vget_high_f16(vh)));
@@ -1077,12 +1221,118 @@ bool GemmBackend::linearFp16Qnn(const float* X, const uint16_t* W_fp16, const fl
                 }
 #endif
                 if (bias) {
-                    for (; c < cur_n; ++c) yp[c] = fp16ToFp32(yt[c]) + bias[n0 + c];
+                    for (; c < N; ++c) yp[c] = fp16ToFp32(yt[c]) + bias[c];
                 } else {
-                    for (; c < cur_n; ++c) yp[c] = fp16ToFp32(yt[c]);
+                    for (; c < N; ++c) yp[c] = fp16ToFp32(yt[c]);
                 }
             }
+        });
+    }
+    return true;
+}
+
+bool GemmBackend::linearQ8Qnn(const float* X, const int8_t* Wq, const uint16_t* Ws_fp16,
+                              float* Y, int M, int N, int K) {
+    if (!qnn_ready_) return false;
+    QnnGraphSlot* slot = nullptr;
+    for (auto& s : qnn_graphs_) {
+        if (s.N == N && s.K == K) { slot = &s; break; }
+    }
+    if (!slot) return false;
+
+    const auto* api = static_cast<const QNN_INTERFACE_VER_TYPE*>(qnn_api_);
+    uint32_t dX[4] = {1, 1, (uint32_t)slot->M, (uint32_t)K};
+    uint32_t dW[4] = {1, 1, (uint32_t)N, (uint32_t)K};
+    uint32_t dY[4] = {1, 1, (uint32_t)slot->M, (uint32_t)N};
+
+    // Parallel ARM64 NEON W8A16 dequantize (int8 * fp16 scale -> fp16) directly into zero-copy ION W buffer!
+    const int nblocks = K / 32;
+    Dl2ThreadPool::global().parallelFor(N, [&](int n0, int n1) {
+        for (int n = n0; n < n1; ++n) {
+            const int8_t* qp = Wq + (size_t)n * K;
+            const uint16_t* sp = Ws_fp16 + (size_t)n * nblocks;
+            uint16_t* dst = slot->bw.ptr + (size_t)n * K;
+            for (int kb = 0; kb < nblocks; ++kb) {
+                const float sc = fp16ToFp32(sp[kb]);
+                const int8_t* qb = qp + kb * 32;
+                uint16_t* db = dst + kb * 32;
+#if defined(DL2_HAS_NEON_FP16)
+                float32x4_t vsc = vdupq_n_f32(sc);
+                for (int i = 0; i < 32; i += 8) {
+                    int16x8_t q16 = vmovl_s8(vld1_s8(qb + i));
+                    float32x4_t f0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(q16))), vsc);
+                    float32x4_t f1 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(q16))), vsc);
+                    vst1q_f16(reinterpret_cast<__fp16*>(db + i), vcombine_f16(vcvt_f16_f32(f0), vcvt_f16_f32(f1)));
+                }
+#else
+                for (int i = 0; i < 32; ++i) db[i] = fp32ToFp16((float)qb[i] * sc);
+#endif
+            }
         }
+    });
+
+    auto bindBuf = [](Qnn_Tensor_t& t, uint32_t id, const char* name, Qnn_TensorType_t tt,
+                      uint32_t* dims, QnnMemBuf& buf) {
+        t = QNN_TENSOR_INIT;
+        t.version = QNN_TENSOR_VERSION_1;
+        t.v1.id = id; t.v1.name = name; t.v1.type = tt;
+        t.v1.dataFormat = QNN_TENSOR_DATA_FORMAT_FLAT_BUFFER;
+        t.v1.dataType = QNN_DATATYPE_FLOAT_16;
+        t.v1.rank = 4; t.v1.dimensions = dims;
+        if (buf.mem_handle) {
+            t.v1.memType = QNN_TENSORMEMTYPE_MEMHANDLE;
+            t.v1.memHandle = buf.mem_handle;
+        } else {
+            t.v1.memType = QNN_TENSORMEMTYPE_RAW;
+            t.v1.clientBuf = {buf.ptr, (uint32_t)buf.bytes};
+        }
+    };
+
+    Qnn_Tensor_t ins[2], out;
+    bindBuf(ins[0], slot->id_x, "X", QNN_TENSOR_TYPE_APP_WRITE, dX, slot->bx);
+    bindBuf(ins[1], slot->id_w, "W", QNN_TENSOR_TYPE_APP_WRITE, dW, slot->bw);
+    bindBuf(out,    slot->id_y, "Y", QNN_TENSOR_TYPE_APP_READ,  dY, slot->by);
+
+    for (int m0 = 0; m0 < M; m0 += slot->M) {
+        const int cur_m = std::min(slot->M, M - m0);
+        Dl2ThreadPool::global().parallelFor(cur_m, [&](int r0, int r1) {
+            for (int r = r0; r < r1; ++r) {
+                const float* src = X + (size_t)(m0 + r) * K;
+                uint16_t* dst = slot->bx.ptr + (size_t)r * K;
+                int k = 0;
+#if defined(DL2_HAS_NEON_FP16)
+                for (; k + 7 < K; k += 8) {
+                    float16x4_t h0 = vcvt_f16_f32(vld1q_f32(src + k));
+                    float16x4_t h1 = vcvt_f16_f32(vld1q_f32(src + k + 4));
+                    vst1q_f16(reinterpret_cast<__fp16*>(dst + k), vcombine_f16(h0, h1));
+                }
+#endif
+                for (; k < K; ++k) dst[k] = fp32ToFp16(src[k]);
+            }
+        });
+        if (cur_m < slot->M) {
+            std::memset(slot->bx.ptr + (size_t)cur_m * K, 0, (size_t)(slot->M - cur_m) * K * 2);
+        }
+
+        if (api->graphExecute(slot->graph, ins, 2, &out, 1, nullptr, nullptr) != QNN_SUCCESS) {
+            return false;
+        }
+
+        Dl2ThreadPool::global().parallelFor(cur_m, [&](int r0, int r1) {
+            for (int r = r0; r < r1; ++r) {
+                float* yp = Y + (size_t)(m0 + r) * N;
+                const uint16_t* yt = slot->by.ptr + (size_t)r * N;
+                int c = 0;
+#if defined(DL2_HAS_NEON_FP16)
+                for (; c + 7 < N; c += 8) {
+                    float16x8_t vh = vld1q_f16(reinterpret_cast<const __fp16*>(yt + c));
+                    vst1q_f32(yp + c,     vcvt_f32_f16(vget_low_f16(vh)));
+                    vst1q_f32(yp + c + 4, vcvt_f32_f16(vget_high_f16(vh)));
+                }
+#endif
+                for (; c < N; ++c) yp[c] = fp16ToFp32(yt[c]);
+            }
+        });
     }
     return true;
 }
@@ -1304,13 +1554,13 @@ void GemmBackend::linearFp16(const float* X, const uint16_t* W_fp16, const float
     //   Qualcomm SoC: Concurrent QNN HTP NPU (rows [0..m1)) + OpenCL GPU (rows [m1..M))
     //   Non-Qualcomm: Concurrent OpenCL GPU (rows [0..m1)) + NEON CPU (rows [m1..M))
     if (hybrid_enabled_ && M >= 256 && cl_ready_ && cl_k_fp16_) {
-        bool qnn_supports_k = false;
+        bool qnn_supports_shape = false;
         if (qnn_ready_) {
             for (const auto& s : qnn_graphs_) {
-                if (s.K == K) { qnn_supports_k = true; break; }
+                if (s.N == N && s.K == K) { qnn_supports_shape = true; break; }
             }
         }
-        if (qnn_supports_k && M >= 1024) {
+        if (qnn_supports_shape && M >= 1024) {
             // Align NPU slice to kHmxTileM (512) so zero padding is wasted
             int m1 = std::max(kHmxTileM, std::min(M - 256, ((int)(M * hybrid_primary_ratio_) / kHmxTileM) * kHmxTileM));
             int m2 = M - m1;
@@ -1447,6 +1697,8 @@ void GemmBackend::linearFp16(const float* X, const uint16_t* W_fp16, const float
 void GemmBackend::linearQ8(const float* X, const int8_t* Wq, const uint16_t* Ws_fp16,
                            float* Y, int M, int N, int K) {
     if (M >= 32) {
+        if ((active_ == ComputeBackend::QNN_NPU || (hybrid_enabled_ && qnn_ready_)) &&
+            linearQ8Qnn(X, Wq, Ws_fp16, Y, M, N, K)) return;
         if (active_ == ComputeBackend::OPENCL && linearQ8OpenCL(X, Wq, Ws_fp16, Y, M, N, K)) return;
         if (active_ == ComputeBackend::VULKAN && linearQ8Vulkan(X, Wq, Ws_fp16, Y, M, N, K)) return;
     }

@@ -94,6 +94,8 @@ private:
                         float* Y, int M, int N, int K);
     bool linearFp16Qnn(const float* X, const uint16_t* W_fp16, const float* bias,
                        float* Y, int M, int N, int K);
+    bool linearQ8Qnn(const float* X, const int8_t* Wq, const uint16_t* Ws_fp16,
+                     float* Y, int M, int N, int K);
 
     ComputeBackend active_ = ComputeBackend::CPU;
     std::string active_name_ = "CPU (ARM64 NEON)";
@@ -122,17 +124,33 @@ private:
     bool ensureClBuf(int idx, size_t bytes, cl_mem_flags flags);
     bool ensureVkBuf(int idx, size_t bytes);
 
-    // QNN HTP NPU state (reusable HMX tiled FP16 MatMul graphs)
+    // QNN HTP NPU state (exact-shape HMX FP16 MatMul graphs + rpcmem zero-copy MEMHANDLE + BURST power)
+    struct QnnMemBuf {
+        uint16_t* ptr = nullptr;
+        size_t bytes = 0;
+        int fd = -1;
+        void* mem_handle = nullptr; // Qnn_MemHandle_t when registered via rpcmem
+        std::vector<uint16_t> fallback_vec;
+    };
     struct QnnGraphSlot {
-        int K = 0;
+        int M = 0, N = 0, K = 0;
         void* graph = nullptr;
         uint32_t id_x = 0, id_w = 0, id_y = 0;
+        QnnMemBuf bx, bw, by;
     };
     void* qnn_lib_ = nullptr;
+    void* rpc_lib_ = nullptr;
+    void* (*rpcmem_alloc_)(int, uint32_t, int) = nullptr;
+    void  (*rpcmem_free_)(void*) = nullptr;
+    int   (*rpcmem_to_fd_)(void*) = nullptr;
     const void* qnn_api_ = nullptr;
     void* qnn_backend_ = nullptr;
     void* qnn_device_ = nullptr;
     void* qnn_ctx_ = nullptr;
+    void* qnn_perf_destroy_fn_ = nullptr;
+    uint32_t qnn_power_cfg_id_ = 0;
+    bool qnn_has_power_cfg_ = false;
+    bool qnn_zero_copy_ = false;
     std::vector<QnnGraphSlot> qnn_graphs_;
     bool qnn_ready_ = false;
 };
