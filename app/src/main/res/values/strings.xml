@@ -79,8 +79,8 @@
     <string name="models_not_ready_msg">ASFT models not found. Go to Models tab to download or push files into the local model directory.</string>
 
     <string name="about_title">About DreamLite2 ASFT</string>
-    <string name="about_app_intro">DreamLite2 ASFT focuses on Android Edge computing — running ByteDance DreamLite2 100% offline directly on your device. No cloud, no server, and full privacy for Text-to-Image, Image-to-Image, 4-Ref Compose, and Sketch/Box photo editing.</string>
-    <string name="about_asft_banner">ASFT: Streaming loading — runs even on 4GB RAM phones</string>
+    <string name="about_app_intro">DreamLite2 ASFT focuses on Android Edge computing — running ByteDance DreamLite2 100% offline directly on your device. Powered by ASFT layer-by-layer streaming I/O, it runs smoothly even on 4GB RAM phones with zero OOM, no cloud, and full privacy.</string>
+    <string name="about_asft_banner">ASFT Layer-by-Layer Streaming I/O — verified on 4GB RAM phones (Peak PSS 527 MB)</string>
     <string name="res_custom_option">Custom…</string>
     <string name="res_custom_dialog_title">Custom Resolution</string>
     <string name="res_custom_dialog_limits">• Width &amp; Height auto-round to nearest multiple of 32 (VAE 8× · DiT 4×)\n• Side range: 256 – 2048 px (supports panoramic e.g. 2048×256, 2048×512)\n• Max area: ≤ 1.57 MP (e.g. 1536×1024 or 2048×768; best quality ≤ 1024×1024)</string>

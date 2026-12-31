@@ -1,8 +1,8 @@
-# AndroidDreamLite2 — 基於 ASFT 分層 Streaming 的手機端 DreamLite2 引擎與 App
+# AndroidDreamLite2 — 專注 Android Edge 離線運算，採用 ASFT 分層讀寫、4GB RAM 手機也能跑的 DreamLite2
 
-**[English README](README.md)**
+**[English README](README.md)** | **[隱私權政策 (Privacy Policy)](PRIVACY_POLICY.md)**
 
-專為 Android 打造的離線 **文生圖 (Text-to-Image)**、**圖生圖 (Image-to-Image)**、**四圖參考合成 (Multi-Image Compose)** 及 **互動畫線／畫格子快速修圖** App（`com.scsonic.dreamlite2`）。整合 **ByteDance DreamLite2-mobile (0.39B Hybrid DiT)**、**Qwen3.5-0.8B (W8A16)** 與 **TAEF2 Tiny VAE (FP16)**，並全部轉換為 **ASFT (`.asft`) 分層 Streaming 格式**。
+專注於 **Android Edge 邊緣運算**、**100% 完全離線**的 **文生圖 (Text-to-Image)**、**圖生圖 (Image-to-Image)**、**四圖參考合成 (Multi-Image Compose)** 及 **互動畫線／畫格子快速修圖** App（`com.scsonic.dreamlite2`）。整合 **ByteDance DreamLite2-mobile (0.39B Hybrid DiT)**、**Qwen3.5-0.8B (W8A16)** 與 **TAEF2 Tiny VAE (FP16)**，透過 **ASFT (`.asft`) 分層讀寫（Layer-by-Layer Streaming）** 技術大幅壓低記憶體峰值，**即使是 4GB RAM 入門手機也能穩定運行不 OOM**（已於 4GB RAM 的 Samsung Galaxy A22 5G / MT6833 實機驗證：`512×512` 峰值僅 `527.5 MB`、連 `1024×1024` 貓耳修圖也全程零 OOM！）。
 
 ---
 

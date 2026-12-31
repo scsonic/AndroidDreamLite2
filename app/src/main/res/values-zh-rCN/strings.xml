@@ -79,8 +79,8 @@
     <string name="models_not_ready_msg">尚未找到 ASFT 模型文件，请先至「模型下载」页面下载，或以 adb push 放入本地模型目录。</string>
 
     <string name="about_title">About DreamLite2 ASFT</string>
-    <string name="about_app_intro">DreamLite2 ASFT 专注于 Android Edge 边缘计算，让 ByteDance DreamLite2 在手机上 100% 完全离线运行。无需联网、无需云服务器，完整保护隐私，直接在设备端完成文生图、图生图、四图合成与画线／画格子修图。</string>
-    <string name="about_asft_banner">ASFT: Streaming loading 即使是 4GB RAM 手机也能运行</string>
+    <string name="about_app_intro">DreamLite2 ASFT 专注于 Android Edge 边缘计算，让 ByteDance DreamLite2 在手机上 100% 完全离线运行。采用 ASFT 分层读写（Layer-by-Layer Streaming）技术，即使是 4GB RAM 手机也能稳定运行不 OOM，无需云服务器、完整保护隐私。</string>
+    <string name="about_asft_banner">ASFT 分层读写 (Streaming I/O)：4GB RAM 手机实测也能跑（峰值仅 527 MB）</string>
     <string name="res_custom_option">Custom（自定义分辨率）…</string>
     <string name="res_custom_dialog_title">自定义分辨率 (Custom Resolution)</string>
     <string name="res_custom_dialog_limits">• 长宽会自动四舍五入为最接近的 32 的倍数（VAE 8× · DiT 4×）\n• 单边范围：256 – 2048 px（支持超宽／超长比例，例如 2048×256、2048×512）\n• 总像素上限：≤ 1.57 MP（如 1536×1024、2048×768；最佳画质 ≤ 1024×1024）</string>

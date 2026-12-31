@@ -1,8 +1,8 @@
-# AndroidDreamLite2 — On-Device DreamLite2 with ASFT Layer-Streaming
+# AndroidDreamLite2 — 100% Offline On-Device DreamLite2 (Runs Even on 4GB RAM Phones via ASFT Layer Streaming)
 
-**[繁體中文 README (Traditional Chinese)](README_ZH.md)**
+**[繁體中文 README (Traditional Chinese)](README_ZH.md)** | **[Privacy Policy](PRIVACY_POLICY.md)**
 
-On-device **Text-to-Image**, **Image-to-Image**, **Multi-Image Compose (up to 4 references)**, and **Interactive Sketch / Colored-Box Photo Editing** for Android (`com.scsonic.dreamlite2`), powered by **ByteDance DreamLite2-mobile (0.39B Hybrid DiT)**, **Qwen3.5-0.8B (W8A16)**, and **TAEF2 Tiny VAE (FP16)** in the **ASFT (`.asft`) layer-streaming format**.
+Focused on **Android Edge Computing** — 100% offline **Text-to-Image**, **Image-to-Image**, **Multi-Image Compose (up to 4 references)**, and **Interactive Sketch / Colored-Box Photo Editing** (`com.scsonic.dreamlite2`). Powered by **ByteDance DreamLite2-mobile (0.39B Hybrid DiT)**, **Qwen3.5-0.8B (W8A16)**, and **TAEF2 Tiny VAE (FP16)** using **ASFT (`.asft`) layer-by-layer streaming I/O** so **even 4GB RAM smartphones can run it without OOM** (verified on a 4GB RAM MediaTek Dimensity 700 Galaxy A22 5G with `527.5 MB` peak PSS, zero OOM even at `1024×1024`!).
 
 ---
 
