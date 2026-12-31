@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <random>
 #include <sstream>
 #include <vector>
@@ -26,6 +27,22 @@ static float maxAbsDiff(const std::vector<float>& a, const std::vector<float>& b
         if (d > mx) mx = d;
     }
     return mx;
+}
+
+static double measureBest80MeanMs(const std::function<void()>& fn, int warmup, int iters) {
+    for (int i = 0; i < warmup; ++i) fn();
+    std::vector<double> samples;
+    samples.reserve(iters);
+    for (int i = 0; i < iters; ++i) {
+        double t0 = nowMs();
+        fn();
+        samples.push_back(nowMs() - t0);
+    }
+    std::sort(samples.begin(), samples.end());
+    int keep = std::max(1, (iters * 80) / 100);  // Drop slowest 20% outliers
+    double sum = 0.0;
+    for (int i = 0; i < keep; ++i) sum += samples[i];
+    return sum / (double)keep;
 }
 
 }  // namespace
@@ -64,12 +81,12 @@ std::string runBackendGemmBenchmark(const std::string& qnnLibDir, int M, int N, 
     }
 
     const double flops = 2.0 * (double)M * (double)N * (double)K;
-    const int warmup = 1;
-    const int iters = 4;
+    const int warmup = 3;
+    const int iters = 15;
 
     std::ostringstream ss;
     char line[256];
-    snprintf(line, sizeof(line), "META|%dx%dx%d|%d\n", M, N, K, iters);
+    snprintf(line, sizeof(line), "META|%dx%dx%d|%d, best 80%%\n", M, N, K, iters);
     ss << line;
 
     double best_ms = 1e18;
@@ -81,10 +98,9 @@ std::string runBackendGemmBenchmark(const std::string& qnnLibDir, int M, int N, 
     {
         GemmBackend be;
         be.init(ComputeBackend::CPU, qnnLibDir, 0, false);
-        for (int i = 0; i < warmup; ++i) be.linearFp16(X.data(), W_fp16.data(), B.data(), Y_ref16.data(), M, N, K);
-        double t0 = nowMs();
-        for (int i = 0; i < iters; ++i) be.linearFp16(X.data(), W_fp16.data(), B.data(), Y_ref16.data(), M, N, K);
-        cpu16_ms = (nowMs() - t0) / (double)iters;
+        cpu16_ms = measureBest80MeanMs([&]() {
+            be.linearFp16(X.data(), W_fp16.data(), B.data(), Y_ref16.data(), M, N, K);
+        }, warmup, iters);
         double gflops = (flops / (cpu16_ms * 1e-3)) / 1e9;
         if (cpu16_ms < best_ms) { best_ms = cpu16_ms; best_label = "CPU W16A16"; }
         snprintf(line, sizeof(line), "ROW|W16A16|CPU|%.2f|%.1f|1.00x|ref\n", cpu16_ms, gflops);
@@ -100,10 +116,9 @@ std::string runBackendGemmBenchmark(const std::string& qnnLibDir, int M, int N, 
             return;
         }
         std::vector<float> Y((size_t)M * N, 0.0f);
-        for (int i = 0; i < warmup; ++i) be.linearFp16(X.data(), W_fp16.data(), B.data(), Y.data(), M, N, K);
-        double t0 = nowMs();
-        for (int i = 0; i < iters; ++i) be.linearFp16(X.data(), W_fp16.data(), B.data(), Y.data(), M, N, K);
-        double ms = (nowMs() - t0) / (double)iters;
+        double ms = measureBest80MeanMs([&]() {
+            be.linearFp16(X.data(), W_fp16.data(), B.data(), Y.data(), M, N, K);
+        }, warmup, iters);
         double gflops = (flops / (ms * 1e-3)) / 1e9;
         double sp = cpu16_ms / std::max(ms, 1e-6);
         float err = maxAbsDiff(Y, Y_ref16);
@@ -122,10 +137,9 @@ std::string runBackendGemmBenchmark(const std::string& qnnLibDir, int M, int N, 
     {
         GemmBackend be;
         be.init(ComputeBackend::CPU, qnnLibDir, 0, false);
-        for (int i = 0; i < warmup; ++i) be.linearQ8(X.data(), Wq.data(), Ws.data(), Y_ref8.data(), M, N, K);
-        double t0 = nowMs();
-        for (int i = 0; i < iters; ++i) be.linearQ8(X.data(), Wq.data(), Ws.data(), Y_ref8.data(), M, N, K);
-        cpu8_ms = (nowMs() - t0) / (double)iters;
+        cpu8_ms = measureBest80MeanMs([&]() {
+            be.linearQ8(X.data(), Wq.data(), Ws.data(), Y_ref8.data(), M, N, K);
+        }, warmup, iters);
         double gflops = (flops / (cpu8_ms * 1e-3)) / 1e9;
         if (cpu8_ms < best_ms) { best_ms = cpu8_ms; best_label = "CPU W8A16"; }
         snprintf(line, sizeof(line), "ROW|W8A16|CPU|%.2f|%.1f|1.00x|ref\n", cpu8_ms, gflops);
@@ -141,10 +155,9 @@ std::string runBackendGemmBenchmark(const std::string& qnnLibDir, int M, int N, 
             return;
         }
         std::vector<float> Y((size_t)M * N, 0.0f);
-        for (int i = 0; i < warmup; ++i) be.linearQ8(X.data(), Wq.data(), Ws.data(), Y.data(), M, N, K);
-        double t0 = nowMs();
-        for (int i = 0; i < iters; ++i) be.linearQ8(X.data(), Wq.data(), Ws.data(), Y.data(), M, N, K);
-        double ms = (nowMs() - t0) / (double)iters;
+        double ms = measureBest80MeanMs([&]() {
+            be.linearQ8(X.data(), Wq.data(), Ws.data(), Y.data(), M, N, K);
+        }, warmup, iters);
         double gflops = (flops / (ms * 1e-3)) / 1e9;
         double sp = cpu8_ms / std::max(ms, 1e-6);
         float err = maxAbsDiff(Y, Y_ref8);
@@ -159,6 +172,22 @@ std::string runBackendGemmBenchmark(const std::string& qnnLibDir, int M, int N, 
     snprintf(line, sizeof(line), "FASTEST|%s|%.2f ms\n", best_label.c_str(), best_ms);
     ss << line;
     return ss.str();
+}
+
+static double measureBest80MeanMs(const std::function<void()>& fn, int warmup, int iters) {
+    for (int i = 0; i < warmup; ++i) fn();
+    std::vector<double> samples;
+    samples.reserve(iters);
+    for (int i = 0; i < iters; ++i) {
+        double t0 = nowMs();
+        fn();
+        samples.push_back(nowMs() - t0);
+    }
+    std::sort(samples.begin(), samples.end());
+    int keep = std::max(1, (iters * 80) / 100);  // Drop slowest 20% outliers
+    double sum = 0.0;
+    for (int i = 0; i < keep; ++i) sum += samples[i];
+    return sum / (double)keep;
 }
 
 }  // namespace dl2
