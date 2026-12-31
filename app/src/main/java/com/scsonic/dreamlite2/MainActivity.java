@@ -26,6 +26,8 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.SeekBar;
 import android.widget.Spinner;
+import android.widget.TableLayout;
+import android.widget.TableRow;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -85,6 +87,19 @@ public class MainActivity extends AppCompatActivity {
             "Qualcomm NPU (QNN HTP)",
     };
 
+    private static final String[] PRECISION_LABELS = {
+            "W16A16 (FP16, 740 MB — Best Quality)",
+            "W8A16 (INT8, 431 MB — Smaller / Fast I/O)",
+    };
+
+    private static final String[][] LICENSE_ITEMS = {
+            {"Package: com.scsonic.dreamlite2 (Apache-2.0)", "https://github.com/scsonic/AndroidDreamLite2"},
+            {"DreamLite2 Model: ByteDance (CC-BY-NC-4.0)", "https://huggingface.co/ByteDance/DreamLite2"},
+            {"Qwen3.5-0.8B: Alibaba Qwen Team (Apache-2.0)", "https://huggingface.co/Qwen/Qwen3.5-0.8B"},
+            {"TAEF2 / TAESD: Ollin Boer Bohan (MIT)", "https://github.com/madebyollin/taesd"},
+            {"ASFT Container: evankuo/ASFT (Apache-2.0)", "https://huggingface.co/evankuo/ASFT/tree/main"},
+    };
+
     private static final int[] COLOR_VALUES = {
             Color.RED, Color.BLUE, Color.GREEN, Color.YELLOW,
             Color.rgb(168, 85, 247), Color.rgb(249, 115, 22), Color.WHITE, Color.BLACK
@@ -111,12 +126,13 @@ public class MainActivity extends AppCompatActivity {
     private Button btnDownloadModels, btnCancelDownload, btnOpenCanvasEditor;
     private Button btnTogglePauseQueue, btnClearFinishedQueue, btnRunBenchmark;
     private EditText etPrompt, etSteps, etSeed, etDownloadUrl;
-    private Spinner spResolution, spBackend;
+    private Spinner spResolution, spBackend, spPrecision;
     private ProgressBar progressGen, progressDownload;
     private TextView tvStatus, tvTopBackendBadge, tvModelDir, tvModelFilesStatus, tvDownloadStatus, tvHardwareInfo;
     private TextView tvQueueState, tvQueueEmpty, tvBenchmarkResult;
+    private TableLayout tblBenchmark;
     private ImageView ivOutput;
-    private LinearLayout refSlotsRow, queueListContainer;
+    private LinearLayout refSlotsRow, queueListContainer, licensesListContainer;
 
     private boolean isI2iMode = false;
     private final Bitmap[] refBitmaps = new Bitmap[4];
@@ -138,6 +154,7 @@ public class MainActivity extends AppCompatActivity {
         bindViews();
         setupSpinners();
         setupRefSlots();
+        setupLicensesList();
         initQueueManager();
         setupListeners();
         refreshModelStatus();
@@ -174,6 +191,7 @@ public class MainActivity extends AppCompatActivity {
 
         spResolution = findViewById(R.id.spResolution);
         spBackend = findViewById(R.id.spBackend);
+        spPrecision = findViewById(R.id.spPrecision);
 
         progressGen = findViewById(R.id.progressGen);
         progressDownload = findViewById(R.id.progressDownload);
@@ -186,9 +204,11 @@ public class MainActivity extends AppCompatActivity {
         tvQueueState = findViewById(R.id.tvQueueState);
         tvQueueEmpty = findViewById(R.id.tvQueueEmpty);
         tvBenchmarkResult = findViewById(R.id.tvBenchmarkResult);
+        tblBenchmark = findViewById(R.id.tblBenchmark);
         ivOutput = findViewById(R.id.ivOutput);
         refSlotsRow = findViewById(R.id.refSlotsRow);
         queueListContainer = findViewById(R.id.queueListContainer);
+        licensesListContainer = findViewById(R.id.licensesListContainer);
 
         tvModelDir.setText(getModelDir().getAbsolutePath());
     }
@@ -230,6 +250,48 @@ public class MainActivity extends AppCompatActivity {
         beAdapter.setDropDownViewResource(R.layout.spinner_dropdown_item);
         spBackend.setAdapter(beAdapter);
         spBackend.setSelection(0); // Auto
+
+        ArrayAdapter<String> precAdapter = new ArrayAdapter<>(
+                this, R.layout.spinner_item, PRECISION_LABELS);
+        precAdapter.setDropDownViewResource(R.layout.spinner_dropdown_item);
+        spPrecision.setAdapter(precAdapter);
+        spPrecision.setSelection(0); // W16A16 default
+    }
+
+    private void setupLicensesList() {
+        licensesListContainer.removeAllViews();
+        for (String[] item : LICENSE_ITEMS) {
+            final String label = item[0];
+            final String url = item[1];
+            LinearLayout row = new LinearLayout(this);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.setMargins(0, 0, 0, 8);
+            row.setLayoutParams(rlp);
+            row.setBackgroundColor(getColor(R.color.surface_dark));
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(24, 22, 24, 22);
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setOnClickListener(v -> openUrl(url));
+
+            TextView tv = new TextView(this);
+            tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            tv.setText(label);
+            tv.setTextColor(getColor(R.color.text_primary));
+            tv.setTextSize(12.5f);
+            row.addView(tv);
+
+            TextView icon = new TextView(this);
+            icon.setText("↗");
+            icon.setTextColor(getColor(R.color.accent_primary));
+            icon.setTextSize(15f);
+            icon.setPadding(16, 4, 4, 4);
+            row.addView(icon);
+
+            licensesListContainer.addView(row);
+        }
     }
 
     private void setupRefSlots() {
@@ -322,6 +384,10 @@ public class MainActivity extends AppCompatActivity {
         findViewById(R.id.rowGithubIssuesLink).setOnClickListener(v -> openUrl("https://github.com/scsonic/AndroidDreamLite2/issues"));
         findViewById(R.id.rowDreamLite2HfLink).setOnClickListener(v -> openUrl("https://huggingface.co/ByteDance/DreamLite2"));
 
+        findViewById(R.id.rowAsftLink).setOnClickListener(v -> openUrl("https://huggingface.co/evankuo/ASFT/tree/main"));
+        findViewById(R.id.rowGithubLink).setOnClickListener(v -> openUrl("https://github.com/scsonic/AndroidDreamLite2"));
+        findViewById(R.id.rowDreamLite2HfLink).setOnClickListener(v -> openUrl("https://huggingface.co/ByteDance/DreamLite2"));
+
         btnDownloadModels.setOnClickListener(v -> startDownloadModels());
         btnCancelDownload.setOnClickListener(v -> {
             if (downloader != null) downloader.cancel();
@@ -339,7 +405,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void enqueueGeneration() {
         File modelDir = getModelDir();
-        if (!DreamLite2Engine.areModelsReady(modelDir)) {
+        int ditPrecision = spPrecision.getSelectedItemPosition();
+        if (!DreamLite2Engine.areModelsReady(modelDir, ditPrecision)) {
             Toast.makeText(this, R.string.models_not_ready_msg, Toast.LENGTH_LONG).show();
             return;
         }
@@ -376,7 +443,7 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
-        QueueJob job = queueManager.enqueue(isI2iMode, prompt, width, height, steps, seed, backendId, refs);
+        QueueJob job = queueManager.enqueue(isI2iMode, prompt, width, height, steps, seed, backendId, ditPrecision, refs);
         int pending = queueManager.getPendingCount();
         Toast.makeText(this, getString(R.string.queue_added_toast, job.seed, pending), Toast.LENGTH_SHORT).show();
         refreshQueueUi();
@@ -445,8 +512,9 @@ public class MainActivity extends AppCompatActivity {
             tvMode.setText(modeStr);
             tvTime.setText(job.createdAtMs > 0 ? timeFmt.format(new Date(job.createdAtMs)) : "");
             tvPrompt.setText(job.prompt);
-            tvMeta.setText(String.format(Locale.US, "%dx%d | Steps %d | Seed %d | %s",
-                    job.width, job.height, job.steps, job.seed,
+            String precTag = (job.ditPrecision == 1) ? "W8A16" : "W16A16";
+            tvMeta.setText(String.format(Locale.US, "%dx%d | %s | Steps %d | Seed %d | %s",
+                    job.width, job.height, precTag, job.steps, job.seed,
                     job.backendName.isEmpty() ? BACKEND_LABELS[Math.max(0, Math.min(job.backendId, BACKEND_LABELS.length - 1))] : job.backendName));
 
             if (QueueJob.STATUS_RUNNING.equals(job.status)) {
@@ -504,6 +572,9 @@ public class MainActivity extends AppCompatActivity {
         }
         if (job.backendId >= 0 && job.backendId < BACKEND_LABELS.length) {
             spBackend.setSelection(job.backendId);
+        }
+        if (job.ditPrecision >= 0 && job.ditPrecision < PRECISION_LABELS.length) {
+            spPrecision.setSelection(job.ditPrecision);
         }
 
         // Clear & restore reference images if I2I
@@ -674,25 +745,83 @@ public class MainActivity extends AppCompatActivity {
 
     private void runGemmBenchmarkAsync() {
         btnRunBenchmark.setEnabled(false);
+        tvBenchmarkResult.setVisibility(View.VISIBLE);
         tvBenchmarkResult.setText(R.string.bench_running);
+        tblBenchmark.setVisibility(View.GONE);
         probeExecutor.execute(() -> {
             String report = DreamLite2Engine.runGemmBenchmark(getQnnLibDir());
             runOnUiThread(() -> {
-                tvBenchmarkResult.setText(report);
+                renderBenchmarkTable(report);
                 btnRunBenchmark.setEnabled(true);
             });
         });
+    }
+
+    private void renderBenchmarkTable(String report) {
+        tblBenchmark.removeAllViews();
+        String[] lines = report.split("\n");
+        String meta = "";
+        String fastest = "";
+
+        // Header Row
+        TableRow header = new TableRow(this);
+        header.setBackgroundColor(getColor(R.color.surface_elevated));
+        String[] cols = {"Prec", "Backend", "ms", "GFLOPS", "Speed", "Err"};
+        for (String c : cols) {
+            TextView tv = makeBenchCell(c, true, getColor(R.color.accent_primary));
+            header.addView(tv);
+        }
+        tblBenchmark.addView(header);
+
+        int rowIdx = 0;
+        for (String line : lines) {
+            String[] p = line.split("\\|");
+            if (p.length >= 3 && "META".equals(p[0])) {
+                meta = "Shape: " + p[1] + " (" + p[2] + " iters)";
+            } else if (p.length >= 3 && "FASTEST".equals(p[0])) {
+                fastest = "Fastest: " + p[1] + " (" + p[2] + ")";
+            } else if (p.length >= 7 && "ROW".equals(p[0])) {
+                TableRow tr = new TableRow(this);
+                tr.setBackgroundColor(getColor((rowIdx % 2 == 0) ? R.color.surface_dark : R.color.bg_dark));
+                boolean unavail = "N/A".equals(p[3]);
+                int txtCol = getColor(unavail ? R.color.text_secondary : R.color.text_primary);
+                for (int i = 1; i <= 6; i++) {
+                    int colColor = (i == 4 && !unavail) ? getColor(R.color.accent_secondary) : txtCol;
+                    tr.addView(makeBenchCell(p[i], i == 1 || i == 2, colColor));
+                }
+                tblBenchmark.addView(tr);
+                rowIdx++;
+            }
+        }
+
+        tblBenchmark.setVisibility(rowIdx > 0 ? View.VISIBLE : View.GONE);
+        String summary = (meta.isEmpty() ? "" : meta + "\n") + fastest;
+        tvBenchmarkResult.setText(summary.isEmpty() ? report : summary);
+        tvBenchmarkResult.setTextColor(getColor(R.color.accent_secondary));
+    }
+
+    private TextView makeBenchCell(String text, boolean bold, int color) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(color);
+        tv.setTextSize(11f);
+        tv.setPadding(8, 12, 8, 12);
+        if (bold) tv.setTypeface(null, android.graphics.Typeface.BOLD);
+        return tv;
     }
 
     private void probeHardwareAsync() {
         probeExecutor.execute(() -> {
             DreamLite2Engine.DeviceInfo info = DreamLite2Engine.detectDevice(getQnnLibDir());
             runOnUiThread(() -> {
+                String soc = (info.summary != null && info.summary.contains("|"))
+                        ? info.summary.split("\\|")[0].trim()
+                        : "SoC: Android ARM64";
                 StringBuilder sb = new StringBuilder();
-                sb.append("Summary: ").append(info.summary).append("\n\n");
-                sb.append("OpenCL : ").append(info.hasOpenCL ? info.openclDevice : "Unavailable").append("\n");
-                sb.append("Vulkan : ").append(info.hasVulkan ? info.vulkanDevice : "Unavailable").append("\n");
-                sb.append("QNN NPU: ").append(info.qnnStatus);
+                sb.append(soc).append("\n");
+                sb.append("OpenCL:\n  ").append(info.hasOpenCL ? info.openclDevice : "Unavailable").append("\n");
+                sb.append("Vulkan:\n  ").append(info.hasVulkan ? info.vulkanDevice : "Unavailable").append("\n");
+                sb.append("QNN NPU:\n  ").append(info.qnnStatus);
                 tvHardwareInfo.setText(sb.toString());
             });
         });

@@ -95,7 +95,7 @@ public class QueueManager {
     }
 
     public QueueJob enqueue(boolean isI2i, String prompt, int width, int height, int steps,
-                            long seed, int backendId, List<Bitmap> refBitmaps) {
+                            long seed, int backendId, int ditPrecision, List<Bitmap> refBitmaps) {
         QueueJob job = new QueueJob();
         job.id = UUID.randomUUID().toString().substring(0, 8);
         job.createdAtMs = System.currentTimeMillis();
@@ -106,6 +106,7 @@ public class QueueManager {
         job.steps = steps;
         job.seed = seed;
         job.backendId = backendId;
+        job.ditPrecision = ditPrecision;
         job.status = QueueJob.STATUS_PENDING;
 
         if (isI2i && refBitmaps != null) {
@@ -204,12 +205,12 @@ public class QueueManager {
     }
 
     private void runSingleJob(QueueJob job) {
-        if (!DreamLite2Engine.areModelsReady(modelDir)) {
+        if (!DreamLite2Engine.areModelsReady(modelDir, job.ditPrecision)) {
             job.status = QueueJob.STATUS_FAILED;
-            job.progressText = "ASFT models missing";
+            job.progressText = "ASFT model missing (" + (job.ditPrecision == 1 ? "W8A16" : "W16A16") + ")";
             return;
         }
-        if (!engine.load(modelDir, job.backendId, qnnLibDir, 0)) {
+        if (!engine.load(modelDir, job.backendId, qnnLibDir, 0, job.ditPrecision)) {
             job.status = QueueJob.STATUS_FAILED;
             job.progressText = "Model load failed";
             return;

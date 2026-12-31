@@ -195,12 +195,29 @@ def convert_qwen35_te(gguf_path: str, out_path: str):
     print(f"[Q35TE] Wrote {out_path} ({sz_mb:.1f} MiB) in {time.time() - t0:.1f}s")
 
 
-def convert_dl2_dit(st_path: str, out_path: str):
+def quantize_f32_to_q8(w_f32: np.ndarray):
+    """Per-32 symmetric INT8 quantization:
+       w ≈ q * scale  (q in [-127..127])
+       q: int8   [oc, ic]
+       s: fp16   [oc, ic // 32]
+    """
+    oc, ic = w_f32.shape
+    nb = ic // 32
+    wb = w_f32.reshape(oc, nb, 32)
+    amax = np.max(np.abs(wb), axis=-1)
+    scale = (amax / 127.0).astype(np.float32)
+    inv_s = np.where(scale > 1e-12, 1.0 / scale, 0.0)
+    q = np.clip(np.round(wb * inv_s[..., None]), -127, 127).astype(np.int8).reshape(oc, ic)
+    return np.ascontiguousarray(q), np.ascontiguousarray(scale.astype(np.float16))
+
+
+def convert_dl2_dit(st_path: str, out_path: str, quant_q8: bool = False):
     import torch
     from safetensors import safe_open
 
     t0 = time.time()
-    print(f"[DL2DiT] Reading {st_path} ...")
+    prec_str = "W8A16 (Q8_0)" if quant_q8 else "W16A16 (FP16)"
+    print(f"[DL2DiT] Reading {st_path} ({prec_str}) ...")
     with safe_open(st_path, framework="pt", device="cpu") as sf:
         keys = list(sf.keys())
 
@@ -219,13 +236,13 @@ def convert_dl2_dit(st_path: str, out_path: str):
         layer_prefix_set = set(layer_prefixes)
         full_attn_mask = (1 << 0) | (1 << 1) | (1 << 18) | (1 << 19)
 
-        # Global keys = everything NOT inside the 20 transformer blocks
         global_keys = sorted(
             k for k in keys
             if not any(k.startswith(p + ".") for p in layer_prefix_set)
         )
 
         # Layer tensor specs matching Dl2LayerTensor enum (22 tensors)
+        # dtype tag: 0 = fp32, 1 = linear weight (fp16 for v1, packed q[N,K] int8 + s[N,K/32] fp16 for v2)
         LAYER_SPECS = [
             ("scale_shift_table",      0),
             ("attn1.norm_q.weight",    0),
@@ -253,7 +270,7 @@ def convert_dl2_dit(st_path: str, out_path: str):
 
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         with open(out_path, "wb") as f:
-            f.write(b"\x00" * PAGE)  # Header placeholder
+            f.write(b"\x00" * PAGE)
 
             global_toc_offset = f.tell()
             toc_bytes = align_up(len(global_keys) * 136, PAGE)
@@ -264,7 +281,6 @@ def convert_dl2_dit(st_path: str, out_path: str):
             for k in global_keys:
                 pad_to(f, ALIGN64)
                 off = f.tell()
-                # Store 2D/4D linear/conv weights in FP16 (except dwconv/1D norms/biases in FP32)
                 is_weight_mat = (k.endswith(".weight") and "norm" not in k and "dwconv" not in k)
                 if is_weight_mat:
                     arr = get_f16(k)
@@ -281,7 +297,6 @@ def convert_dl2_dit(st_path: str, out_path: str):
             pad_to(f, PAGE)
             layers_offset = f.tell()
 
-            # Compute constant per-layer relative offsets from layer 0
             layer_offsets = [0] * len(LAYER_SPECS)
             cur = 0
             p0 = layer_prefixes[0]
@@ -289,33 +304,47 @@ def convert_dl2_dit(st_path: str, out_path: str):
                 cur = align_up(cur, ALIGN64)
                 layer_offsets[idx] = cur
                 t = sf.get_tensor(f"{p0}.{suffix}")
-                nbytes = t.numel() * (2 if dtype == 1 else 4)
+                if dtype == 1 and quant_q8:
+                    oc, ic = t.shape[0], t.shape[1]
+                    nbytes = align_up(oc * ic, ALIGN64) + oc * (ic // 32) * 2
+                elif dtype == 1:
+                    nbytes = t.numel() * 2
+                else:
+                    nbytes = t.numel() * 4
                 cur += nbytes
             layer_stride = align_up(cur, PAGE)
 
-            # Write all 20 layers with constant layer_stride
             for li, pref in enumerate(layer_prefixes):
                 blob_start = layers_offset + li * layer_stride
                 f.seek(blob_start)
                 f.write(b"\x00" * layer_stride)
                 for idx, (suffix, dtype) in enumerate(LAYER_SPECS):
                     k = f"{pref}.{suffix}"
-                    arr = get_f16(k) if dtype == 1 else get_f32(k)
                     f.seek(blob_start + layer_offsets[idx])
-                    f.write(arr.tobytes())
+                    if dtype == 1 and quant_q8:
+                        w = get_f32(k)
+                        q, s = quantize_f32_to_q8(w)
+                        f.write(q.tobytes())
+                        pad_q = align_up(q.nbytes, ALIGN64) - q.nbytes
+                        if pad_q:
+                            f.write(b"\x00" * pad_q)
+                        f.write(s.tobytes())
+                    elif dtype == 1:
+                        f.write(get_f16(k).tobytes())
+                    else:
+                        f.write(get_f32(k).tobytes())
 
-            # Write Global TOC
             f.seek(global_toc_offset)
             for name, dtype, ndim, sh4, off, nbytes in global_entries:
                 nb = name.encode("ascii")[:95]
                 f.write(struct.pack("<96sIIIIIIQQ", nb, dtype, ndim, sh4[0], sh4[1], sh4[2], sh4[3], off, nbytes))
 
-            # Write Dl2FileHeader
             hdr = bytearray(PAGE)
+            version = 2 if quant_q8 else 1
             struct.pack_into(
                 "<8s21I3fI5Q22Q",
                 hdr, 0,
-                b"ASFTDL2D", 1,
+                b"ASFTDL2D", version,
                 20, full_attn_mask,
                 1152, 36, 32, 16, 72, 2880,
                 32, 32, 384, 3, 3, 3, 7, 1024, 10,
@@ -330,7 +359,7 @@ def convert_dl2_dit(st_path: str, out_path: str):
             f.write(hdr)
 
     sz_mb = os.path.getsize(out_path) / (1024 * 1024)
-    print(f"[DL2DiT] Wrote {out_path} ({sz_mb:.1f} MiB, stride={layer_stride/1048576:.2f} MiB/layer) in {time.time() - t0:.1f}s")
+    print(f"[DL2DiT] Wrote {out_path} ({prec_str}, {sz_mb:.1f} MiB, stride={layer_stride/1048576:.2f} MiB/layer) in {time.time() - t0:.1f}s")
 
 
 def convert_taef2(st_path: str, out_path: str):
@@ -383,6 +412,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qwen35-gguf", help="Path to Qwen3.5-0.8B-Q8_0.gguf")
     ap.add_argument("--dit-st", help="Path to DreamLite2-mobile transformer safetensors")
+    ap.add_argument("--dit-q8", action="store_true", help="Also export W8A16 (Q8_0) DiT as dreamlite2-mobile-q8.asft")
     ap.add_argument("--vae-st", help="Path to DreamLite2-mobile TAEF2 safetensors")
     ap.add_argument("--out-dir", default="models_asft")
     args = ap.parse_args()
@@ -391,7 +421,10 @@ def main():
     if args.qwen35_gguf:
         convert_qwen35_te(args.qwen35_gguf, os.path.join(args.out_dir, "qwen3.5-0.8b-q8.asft"))
     if args.dit_st:
-        convert_dl2_dit(args.dit_st, os.path.join(args.out_dir, "dreamlite2-mobile-fp16.asft"))
+        if args.dit_q8:
+            convert_dl2_dit(args.dit_st, os.path.join(args.out_dir, "dreamlite2-mobile-q8.asft"), quant_q8=True)
+        else:
+            convert_dl2_dit(args.dit_st, os.path.join(args.out_dir, "dreamlite2-mobile-fp16.asft"), quant_q8=False)
     if args.vae_st:
         convert_taef2(args.vae_st, os.path.join(args.out_dir, "taef2-fp16.asft"))
 

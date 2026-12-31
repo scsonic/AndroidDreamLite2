@@ -39,7 +39,8 @@ bool DreamLite2Pipeline::load(const std::string& modelDir,
                               ComputeBackend backend,
                               const std::string& qnnLibDir,
                               int numThreads,
-                              bool verbose) {
+                              bool verbose,
+                              int ditPrecision) {
     unload();
     if (!backend_.init(backend, qnnLibDir, numThreads, verbose)) {
         fprintf(stderr, "[DreamLite2Pipeline] Failed to init GemmBackend\n");
@@ -59,8 +60,9 @@ bool DreamLite2Pipeline::load(const std::string& modelDir,
         unload();
         return false;
     }
-    if (!dit_.load(dir + "dreamlite2-mobile-fp16.asft", &backend_, verbose)) {
-        fprintf(stderr, "[DreamLite2Pipeline] Failed to load dreamlite2-mobile-fp16.asft\n");
+    std::string ditFile = (ditPrecision == 1) ? "dreamlite2-mobile-q8.asft" : "dreamlite2-mobile-fp16.asft";
+    if (!dit_.load(dir + ditFile, &backend_, verbose)) {
+        fprintf(stderr, "[DreamLite2Pipeline] Failed to load %s\n", ditFile.c_str());
         unload();
         return false;
     }

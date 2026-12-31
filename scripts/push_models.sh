@@ -11,7 +11,7 @@ echo "=== Installing APK ==="
 
 echo "=== Pushing ASFT models to $REMOTE_DIR ==="
 "$ADB" shell "mkdir -p $REMOTE_DIR"
-for f in tokenizer.json taef2-fp16.asft qwen3.5-0.8b-q8.asft dreamlite2-mobile-fp16.asft; do
+for f in tokenizer.json taef2-fp16.asft qwen3.5-0.8b-q8.asft dreamlite2-mobile-fp16.asft dreamlite2-mobile-q8.asft; do
     echo "Pushing $f ..."
     "$ADB" push "$DIR/models_asft/$f" "$REMOTE_DIR/$f"
 done

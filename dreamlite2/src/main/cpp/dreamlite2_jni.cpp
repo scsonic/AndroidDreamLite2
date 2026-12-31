@@ -54,12 +54,12 @@ Java_com_scsonic_dreamlite2_engine_DreamLite2Native_nativeRunGemmBenchmark(
 
 JNIEXPORT jboolean JNICALL
 Java_com_scsonic_dreamlite2_engine_DreamLite2Native_nativeLoad(
-        JNIEnv* env, jclass, jstring jModelDir, jint backendId, jstring jQnnDir, jint numThreads) {
+        JNIEnv* env, jclass, jstring jModelDir, jint backendId, jstring jQnnDir, jint numThreads, jint ditPrecision) {
     std::lock_guard<std::mutex> lk(g_mu);
     std::string modelDir = jstrToStd(env, jModelDir);
     std::string qnnDir = jstrToStd(env, jQnnDir);
     g_pipe = std::make_unique<dl2::DreamLite2Pipeline>();
-    bool ok = g_pipe->load(modelDir, static_cast<dl2::ComputeBackend>(backendId), qnnDir, (int)numThreads, true);
+    bool ok = g_pipe->load(modelDir, static_cast<dl2::ComputeBackend>(backendId), qnnDir, (int)numThreads, true, (int)ditPrecision);
     if (!ok) {
         LOGE("Failed to load DreamLite2Pipeline from %s", modelDir.c_str());
         g_pipe.reset();

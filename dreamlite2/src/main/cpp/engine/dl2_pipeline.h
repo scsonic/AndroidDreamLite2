@@ -56,7 +56,8 @@ public:
               ComputeBackend backend = ComputeBackend::AUTO,
               const std::string& qnnLibDir = "",
               int numThreads = 0,
-              bool verbose = true);
+              bool verbose = true,
+              int ditPrecision = 0); // 0 = W16A16 (fp16), 1 = W8A16 (q8)
 
     void unload();
     bool isLoaded() const { return loaded_; }

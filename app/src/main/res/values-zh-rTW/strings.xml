@@ -17,6 +17,7 @@
     <string name="seed_label">Seed</string>
     <string name="seed_hint_random">Random（留空即隨機，或輸入數字）</string>
     <string name="backend_label">Backend</string>
+    <string name="precision_label">DiT 精度 (Precision)</string>
     <string name="btn_random">Random</string>
     <string name="btn_generate">加入 Queue 並生成</string>
     <string name="btn_cancel">取消目前</string>
@@ -83,10 +84,10 @@
     <string name="about_thanks_title">特別感謝 (Acknowledgements)</string>
     <string name="about_thanks_desc">特別感謝 ByteDance 訓練並開源 DreamLite2 模型。</string>
     <string name="about_hardware_title">硬體與推論 Backend</string>
-    <string name="about_bench_title">GEMM Benchmark（CPU / OpenCL / Vulkan / NPU）</string>
+    <string name="about_bench_title">GEMM Benchmark（W16A16 / W8A16）</string>
     <string name="btn_run_benchmark">執行 GEMM Benchmark</string>
-    <string name="bench_running">正在實測 CPU / OpenCL / Vulkan / QNN NPU 的 W16A16 GEMM 效能…</string>
-    <string name="bench_idle">點擊「執行 GEMM Benchmark」實測各 Backend 的 GFLOPS 與延遲。</string>
+    <string name="bench_running">正在實測 W16A16 與 W8A16 的 GEMM 效能…</string>
+    <string name="bench_idle">點擊「執行 GEMM Benchmark」實測 W16A16 與 W8A16 的 GFLOPS 與延遲。</string>
     <string name="about_arch_title">架構與 Layer Streaming</string>
     <string name="about_arch_desc">• DiT: DreamLite2-mobile 0.39B Hybrid DiT（20 層：2 Full + 16 RoPE Linear + 2 Full，4-step CFG-free，W16A16 ASFT Streaming）\n• Text Encoder: Qwen3.5-0.8B 純文字（24 層：18 GatedDeltaNet + 6 Full，W8A16 Q8_0 ASFT Streaming，pread 查表）\n• VAE: TAEF2 Tiny VAE（32-ch latent，FP16 ASFT）\n• Backends: CPU (ARM64 NEON)、GPU (OpenCL / Vulkan)、Qualcomm NPU (QNN HTP)</string>
     <string name="about_license_title">授權與致謝 (Licenses)</string>

@@ -113,8 +113,9 @@ bool Dl2DitEngine::load(const std::string& asft_path, GemmBackend* backend, bool
     layer_buf_.resize((size_t)hdr_.layer_stride);
 
     if (verbose) {
-        printf("[Dl2DitEngine] Loaded %s (W16A16, %u layers, dim=%u, stride=%.2f MiB, %u globals, backend=%s)\n",
-               asft_path.c_str(), hdr_.num_layers, hdr_.dim, hdr_.layer_stride / 1048576.0,
+        printf("[Dl2DitEngine] Loaded %s (%s, %u layers, dim=%u, stride=%.2f MiB, %u globals, backend=%s)\n",
+               asft_path.c_str(), hdr_.version == 2 ? "W8A16" : "W16A16",
+               hdr_.num_layers, hdr_.dim, hdr_.layer_stride / 1048576.0,
                hdr_.num_globals, backend_ ? backend_->activeBackendName().c_str() : "none");
     }
     return true;
@@ -564,6 +565,24 @@ bool Dl2DitEngine::runStep(const float* z_chw, int lat_h, int lat_w,
         auto fp16Ptr = [&](int idx) -> const uint16_t* {
             return reinterpret_cast<const uint16_t*>(layer_buf_.data() + hdr_.layer_offsets[idx]);
         };
+        auto runLayerLinear = [&](int w_idx, int b_idx, const float* X, float* Y, int M, int N, int K) {
+            const float* bias = (b_idx >= 0) ? f32Ptr(b_idx) : nullptr;
+            if (hdr_.version == 2) {
+                const uint8_t* base = layer_buf_.data() + hdr_.layer_offsets[w_idx];
+                const int8_t* q = reinterpret_cast<const int8_t*>(base);
+                size_t q_aligned = (((size_t)N * K) + 63u) & ~63u;
+                const uint16_t* s = reinterpret_cast<const uint16_t*>(base + q_aligned);
+                backend_->linearQ8(X, q, s, Y, M, N, K);
+                if (bias) {
+                    for (int m = 0; m < M; ++m) {
+                        float* yp = Y + (size_t)m * N;
+                        for (int n = 0; n < N; ++n) yp[n] += bias[n];
+                    }
+                }
+            } else {
+                backend_->linearFp16(X, fp16Ptr(w_idx), bias, Y, M, N, K);
+            }
+        };
 
         // 4.1 AdaLN modulation
         const float* sst = f32Ptr(L_SCALE_SHIFT);
@@ -583,9 +602,9 @@ bool Dl2DitEngine::runStep(const float* z_chw, int lat_h, int lat_w,
             for (int d = 0; d < D; ++d) nh[d] = nh[d] * (1.0f + scale_msa[d]) + shift_msa[d];
         }
 
-        backend_->linearFp16(norm_h.data(), fp16Ptr(L_ATTN1_Q_W), nullptr, Q.data(), total_tokens, D, D);
-        backend_->linearFp16(norm_h.data(), fp16Ptr(L_ATTN1_K_W), nullptr, K.data(), total_tokens, D, D);
-        backend_->linearFp16(norm_h.data(), fp16Ptr(L_ATTN1_V_W), nullptr, V.data(), total_tokens, D, D);
+        runLayerLinear(L_ATTN1_Q_W, -1, norm_h.data(), Q.data(), total_tokens, D, D);
+        runLayerLinear(L_ATTN1_K_W, -1, norm_h.data(), K.data(), total_tokens, D, D);
+        runLayerLinear(L_ATTN1_V_W, -1, norm_h.data(), V.data(), total_tokens, D, D);
 
         // Per-head QK RMSNorm (eps=1e-6)
         rmsNorm1D(Q.data(), f32Ptr(L_ATTN1_NORM_Q), total_tokens * H1, HD1, 1e-6f);
@@ -665,7 +684,7 @@ bool Dl2DitEngine::runStep(const float* z_chw, int lat_h, int lat_w,
             }
         }
 
-        backend_->linearFp16(attn_out.data(), fp16Ptr(L_ATTN1_OUT_W), f32Ptr(L_ATTN1_OUT_B), proj_out.data(), total_tokens, D, D);
+        runLayerLinear(L_ATTN1_OUT_W, L_ATTN1_OUT_B, attn_out.data(), proj_out.data(), total_tokens, D, D);
         for (int t = 0; t < total_tokens; ++t) {
             float* hh = hidden.data() + (size_t)t * D;
             const float* po = proj_out.data() + (size_t)t * D;
@@ -673,9 +692,9 @@ bool Dl2DitEngine::runStep(const float* z_chw, int lat_h, int lat_w,
         }
 
         // 4.3 Cross-Attention (attn2: 16 heads x 72 dim)
-        backend_->linearFp16(hidden.data(), fp16Ptr(L_ATTN2_Q_W), f32Ptr(L_ATTN2_Q_B), cQ.data(), total_tokens, D, D);
-        backend_->linearFp16(enc_h2.data(), fp16Ptr(L_ATTN2_K_W), f32Ptr(L_ATTN2_K_B), cK.data(), l_text, D, D);
-        backend_->linearFp16(enc_h2.data(), fp16Ptr(L_ATTN2_V_W), f32Ptr(L_ATTN2_V_B), cV.data(), l_text, D, D);
+        runLayerLinear(L_ATTN2_Q_W, L_ATTN2_Q_B, hidden.data(), cQ.data(), total_tokens, D, D);
+        runLayerLinear(L_ATTN2_K_W, L_ATTN2_K_B, enc_h2.data(), cK.data(), l_text, D, D);
+        runLayerLinear(L_ATTN2_V_W, L_ATTN2_V_B, enc_h2.data(), cV.data(), l_text, D, D);
 
         rmsNorm1D(cQ.data(), f32Ptr(L_ATTN2_NORM_Q), total_tokens * H2, HD2, 1e-6f);
         rmsNorm1D(cK.data(), f32Ptr(L_ATTN2_NORM_K), l_text * H2, HD2, 1e-6f);
@@ -716,7 +735,7 @@ bool Dl2DitEngine::runStep(const float* z_chw, int lat_h, int lat_w,
                 }
             }
         }
-        backend_->linearFp16(attn_out.data(), fp16Ptr(L_ATTN2_OUT_W), f32Ptr(L_ATTN2_OUT_B), proj_out.data(), total_tokens, D, D);
+        runLayerLinear(L_ATTN2_OUT_W, L_ATTN2_OUT_B, attn_out.data(), proj_out.data(), total_tokens, D, D);
         for (size_t i = 0; i < hidden.size(); ++i) hidden[i] += proj_out[i];
 
         // 4.4 PlainFFN (fc1 -> GELU -> fc2)
@@ -725,9 +744,9 @@ bool Dl2DitEngine::runStep(const float* z_chw, int lat_h, int lat_w,
             float* nh = norm_h.data() + (size_t)t * D;
             for (int d = 0; d < D; ++d) nh[d] = nh[d] * (1.0f + scale_mlp[d]) + shift_mlp[d];
         }
-        backend_->linearFp16(norm_h.data(), fp16Ptr(L_FF_FC1_W), f32Ptr(L_FF_FC1_B), ff1.data(), total_tokens, MLP, D);
+        runLayerLinear(L_FF_FC1_W, L_FF_FC1_B, norm_h.data(), ff1.data(), total_tokens, MLP, D);
         for (float& v : ff1) v = geluExact(v);
-        backend_->linearFp16(ff1.data(), fp16Ptr(L_FF_FC2_W), f32Ptr(L_FF_FC2_B), ff2.data(), total_tokens, D, MLP);
+        runLayerLinear(L_FF_FC2_W, L_FF_FC2_B, ff1.data(), ff2.data(), total_tokens, D, MLP);
         for (int t = 0; t < total_tokens; ++t) {
             float* hh = hidden.data() + (size_t)t * D;
             const float* fo = ff2.data() + (size_t)t * D;

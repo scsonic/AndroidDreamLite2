@@ -15,11 +15,14 @@ public final class DreamLite2Native {
         void onProgress(String stage, int current, int total);
     }
 
+    public static final int PRECISION_W16A16 = 0;
+    public static final int PRECISION_W8A16  = 1;
+
     public static native String nativeDetectDevice(String qnnLibDir);
 
     public static native String nativeRunGemmBenchmark(String qnnLibDir, int M, int N, int K);
 
-    public static native boolean nativeLoad(String modelDir, int backendId, String qnnLibDir, int numThreads);
+    public static native boolean nativeLoad(String modelDir, int backendId, String qnnLibDir, int numThreads, int ditPrecision);
 
     public static native void nativeUnload();
 

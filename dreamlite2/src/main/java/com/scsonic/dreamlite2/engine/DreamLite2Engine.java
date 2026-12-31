@@ -7,18 +7,35 @@ import java.util.List;
 
 public class DreamLite2Engine {
 
+    public static final String[] BASE_MODEL_FILES = {
+            "tokenizer.json",
+            "taef2-fp16.asft",
+            "qwen3.5-0.8b-q8.asft"
+    };
+    public static final long[] BASE_MIN_BYTES = {
+            1_000_000L,      // tokenizer.json (~12 MB)
+            4_000_000L,      // taef2-fp16.asft (~5.1 MB)
+            500_000_000L     // qwen3.5-0.8b-q8.asft (~764 MB)
+    };
+    public static final String DIT_FP16_FILE = "dreamlite2-mobile-fp16.asft";
+    public static final long DIT_FP16_MIN_BYTES = 500_000_000L;
+    public static final String DIT_Q8_FILE = "dreamlite2-mobile-q8.asft";
+    public static final long DIT_Q8_MIN_BYTES = 300_000_000L;
+
     public static final String[] MODEL_FILES = {
             "tokenizer.json",
             "taef2-fp16.asft",
             "qwen3.5-0.8b-q8.asft",
-            "dreamlite2-mobile-fp16.asft"
+            "dreamlite2-mobile-fp16.asft",
+            "dreamlite2-mobile-q8.asft"
     };
 
     public static final long[] EXPECTED_MIN_BYTES = {
-            1_000_000L,      // tokenizer.json (~12 MB)
-            4_000_000L,      // taef2-fp16.asft (~5.5 MB)
-            500_000_000L,    // qwen3.5-0.8b-q8.asft (~764 MB)
-            500_000_000L     // dreamlite2-mobile-fp16.asft (~738 MB)
+            1_000_000L,
+            4_000_000L,
+            500_000_000L,
+            500_000_000L,
+            300_000_000L
     };
 
     public static class DeviceInfo {
@@ -44,6 +61,7 @@ public class DreamLite2Engine {
 
     private boolean loaded = false;
     private int loadedBackend = -1;
+    private int loadedPrecision = -1;
     private String loadedDir = "";
 
     public static DeviceInfo detectDevice(String qnnLibDir) {
@@ -69,28 +87,41 @@ public class DreamLite2Engine {
         return DreamLite2Native.nativeRunGemmBenchmark(qnnLibDir == null ? "" : qnnLibDir, 256, 1152, 1152);
     }
 
-    public static boolean areModelsReady(File modelDir) {
+    public static boolean areModelsReady(File modelDir, int ditPrecision) {
         if (modelDir == null || !modelDir.isDirectory()) return false;
-        for (int i = 0; i < MODEL_FILES.length; i++) {
-            File f = new File(modelDir, MODEL_FILES[i]);
-            if (!f.exists() || f.length() < EXPECTED_MIN_BYTES[i]) return false;
+        for (int i = 0; i < BASE_MODEL_FILES.length; i++) {
+            File f = new File(modelDir, BASE_MODEL_FILES[i]);
+            if (!f.exists() || f.length() < BASE_MIN_BYTES[i]) return false;
         }
-        return true;
+        String ditFile = (ditPrecision == DreamLite2Native.PRECISION_W8A16) ? DIT_Q8_FILE : DIT_FP16_FILE;
+        long minB = (ditPrecision == DreamLite2Native.PRECISION_W8A16) ? DIT_Q8_MIN_BYTES : DIT_FP16_MIN_BYTES;
+        File df = new File(modelDir, ditFile);
+        return df.exists() && df.length() >= minB;
     }
 
-    public synchronized boolean load(File modelDir, int backendId, String qnnLibDir, int numThreads) {
+    public static boolean areModelsReady(File modelDir) {
+        return areModelsReady(modelDir, DreamLite2Native.PRECISION_W16A16)
+                || areModelsReady(modelDir, DreamLite2Native.PRECISION_W8A16);
+    }
+
+    public synchronized boolean load(File modelDir, int backendId, String qnnLibDir, int numThreads, int ditPrecision) {
         String path = modelDir.getAbsolutePath();
-        if (loaded && loadedBackend == backendId && path.equals(loadedDir)) {
+        if (loaded && loadedBackend == backendId && loadedPrecision == ditPrecision && path.equals(loadedDir)) {
             return true;
         }
         unload();
-        boolean ok = DreamLite2Native.nativeLoad(path, backendId, qnnLibDir == null ? "" : qnnLibDir, numThreads);
+        boolean ok = DreamLite2Native.nativeLoad(path, backendId, qnnLibDir == null ? "" : qnnLibDir, numThreads, ditPrecision);
         if (ok) {
             loaded = true;
             loadedBackend = backendId;
+            loadedPrecision = ditPrecision;
             loadedDir = path;
         }
         return ok;
+    }
+
+    public synchronized boolean load(File modelDir, int backendId, String qnnLibDir, int numThreads) {
+        return load(modelDir, backendId, qnnLibDir, numThreads, DreamLite2Native.PRECISION_W16A16);
     }
 
     public synchronized void unload() {
@@ -98,6 +129,7 @@ public class DreamLite2Engine {
             DreamLite2Native.nativeUnload();
             loaded = false;
             loadedBackend = -1;
+            loadedPrecision = -1;
             loadedDir = "";
         }
     }
