@@ -393,7 +393,7 @@ public class MainActivity extends AppCompatActivity {
         new AlertDialog.Builder(this)
                 .setTitle(R.string.res_custom_dialog_title)
                 .setView(container)
-                .setPositiveButton(R.string.btn_ok, (d, which) -> {
+                .setPositiveButton(android.R.string.ok, (d, which) -> {
                     int rawW = cur[0], rawH = cur[1];
                     try { rawW = Integer.parseInt(etW.getText().toString().trim()); } catch (Exception ignored) {}
                     try { rawH = Integer.parseInt(etH.getText().toString().trim()); } catch (Exception ignored) {}
@@ -412,7 +412,7 @@ public class MainActivity extends AppCompatActivity {
                     addOrSelectCustomResolution(rw, rh);
                     Toast.makeText(this, getString(R.string.res_custom_added, rw, rh), Toast.LENGTH_SHORT).show();
                 })
-                .setNegativeButton(R.string.btn_cancel, (d, which) -> {
+                .setNegativeButton(android.R.string.cancel, (d, which) -> {
                     suppressResListener = true;
                     spResolution.setSelection(lastSelectedResPos);
                 })
