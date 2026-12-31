@@ -68,6 +68,14 @@ ASFT 模型託管位置：[huggingface.co/evankuo/ASFT](https://huggingface.co/e
 | :---: | :---: | :---: | :---: |
 | ![亞洲女孩參考圖](docs/gallery/08_compose3_girl.png) | ![草帽參考圖](docs/gallery/08_compose3_hat.png) | ![金框眼鏡參考圖](docs/gallery/08_compose3_glasses.png) | ![三圖合成結果](docs/gallery/08_compose3_result.png) |
 
+### 4. LiteCa (`ICLR 2027`) 特徵快取實測對比 — Google Pixel 7 (`1024×1024`, OpenCL Mali-G710)
+
+同組 `1024×1024`、`W16A16`、4-step、`Seed 777` 開關 **LiteCa** 對比（僅占 `<10 MB` Rank-1 AdaLN 快取），**`PSNR = 29.81 dB`**（`平均像素誤差 3.80 / 255`）：
+
+| LiteCa 關閉 (`1024×1024`, DiT `181.6s`) | LiteCa 開啟 (`1024×1024`, DiT `164.3s`, `29.81 dB` PSNR) |
+| :---: | :---: |
+| ![LiteCa OFF 1024](docs/gallery/10_liteca_off_1024.png) | ![LiteCa ON 1024](docs/gallery/10_liteca_on_1024.png) |
+
 ### 4. QCS8550 (`a8a03486`) 最新實機計時範例與 GEMM Benchmark
 
 | 範例 | Backend 與解析度 | 各階段實測耗時 (4-step) | 輸出結果 |

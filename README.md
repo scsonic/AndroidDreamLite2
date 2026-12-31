@@ -68,6 +68,14 @@ Composing 3 separate `1024×1024` reference images — placing the woven straw h
 | :---: | :---: | :---: | :---: |
 | ![Asian Girl Ref](docs/gallery/08_compose3_girl.png) | ![Straw Hat Ref](docs/gallery/08_compose3_hat.png) | ![Round Glasses Ref](docs/gallery/08_compose3_glasses.png) | ![3-Ref Compose Result](docs/gallery/08_compose3_result.png) |
 
+### 4. LiteCa (`ICLR 2027`) Feature Caching Comparison on Google Pixel 7 (`1024×1024`, OpenCL Mali-G710)
+
+Comparing 4-step `W16A16` generation with **LiteCa OFF** vs **LiteCa ON** (`Seed 777`, `<10 MB` rank-1 AdaLN cache) — **`PSNR = 29.81 dB`** (`MeanAbsDiff = 3.80 / 255`):
+
+| LiteCa OFF (`1024×1024`, DiT `181.6s`) | LiteCa ON (`1024×1024`, DiT `164.3s`, `29.81 dB` PSNR) |
+| :---: | :---: |
+| ![LiteCa OFF 1024](docs/gallery/10_liteca_off_1024.png) | ![LiteCa ON 1024](docs/gallery/10_liteca_on_1024.png) |
+
 ### 4. Additional Timed T2I & Edit Image Runs + GEMM Benchmark on QCS8550 (`a8a03486`)
 
 | Example | Backend & Resolution | Exact Stage Timings (4-step) | Result |
