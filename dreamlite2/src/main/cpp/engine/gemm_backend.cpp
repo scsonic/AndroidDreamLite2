@@ -808,7 +808,11 @@ bool GemmBackend::ensureClBuf(int idx, size_t bytes, cl_mem_flags flags) {
     if (cl_buf_[idx] && cl_buf_sz_[idx] >= bytes) return true;
     if (cl_buf_[idx]) { cl_.api.clReleaseMemObject(cl_buf_[idx]); cl_buf_[idx] = nullptr; cl_buf_sz_[idx] = 0; }
     cl_int err = CL_SUCCESS;
-    cl_buf_[idx] = cl_.api.clCreateBuffer(cl_.context, flags, bytes, nullptr, &err);
+    // Android UMA Zero-Copy on Mali/non-Adreno (hardware-coherent L2);
+    // keep GPU L2-cached allocations on Qualcomm Adreno (avoids uncached write-combined slowdown).
+    const bool is_adreno = (cl_.device_name.find("Adreno") != std::string::npos);
+    const cl_mem_flags alloc_flags = is_adreno ? flags : (flags | CL_MEM_ALLOC_HOST_PTR);
+    cl_buf_[idx] = cl_.api.clCreateBuffer(cl_.context, alloc_flags, bytes, nullptr, &err);
     if (err != CL_SUCCESS || !cl_buf_[idx]) { cl_buf_[idx] = nullptr; return false; }
     cl_buf_sz_[idx] = bytes;
     return true;
@@ -827,17 +831,6 @@ bool GemmBackend::linearFp16OpenCL(const float* X, const uint16_t* W_fp16, const
                                    float* Y, int M, int N, int K) {
     if (!cl_k_fp16_) return false;
     const size_t x_cnt = (size_t)M * K;
-    x_fp16_scratch_.resize(x_cnt);
-    size_t xi = 0;
-#if defined(DL2_HAS_NEON_FP16)
-    for (; xi + 7 < x_cnt; xi += 8) {
-        float16x4_t h0 = vcvt_f16_f32(vld1q_f32(X + xi));
-        float16x4_t h1 = vcvt_f16_f32(vld1q_f32(X + xi + 4));
-        vst1q_f16(reinterpret_cast<__fp16*>(x_fp16_scratch_.data() + xi), vcombine_f16(h0, h1));
-    }
-#endif
-    for (; xi < x_cnt; ++xi) x_fp16_scratch_[xi] = fp32ToFp16(X[xi]);
-
     const size_t szX = x_cnt * 2;
     const size_t szW = (size_t)N * K * 2;
     const size_t szB = bias ? (size_t)N * 4 : 4;
@@ -849,9 +842,26 @@ bool GemmBackend::linearFp16OpenCL(const float* X, const uint16_t* W_fp16, const
         return false;
     }
 
+    cl_int err = CL_SUCCESS;
+    // Zero-copy write X_fp16 directly into persistent pinned UMA GPU buffer
+    uint16_t* x_mapped = static_cast<uint16_t*>(
+        cl_.api.clEnqueueMapBuffer(cl_.queue, cl_buf_[0], CL_TRUE, CL_MAP_WRITE_INVALIDATE_REGION,
+                                   0, szX, 0, nullptr, nullptr, &err));
+    if (err != CL_SUCCESS || !x_mapped) return false;
+    size_t xi = 0;
+#if defined(DL2_HAS_NEON_FP16)
+    for (; xi + 7 < x_cnt; xi += 8) {
+        float16x4_t h0 = vcvt_f16_f32(vld1q_f32(X + xi));
+        float16x4_t h1 = vcvt_f16_f32(vld1q_f32(X + xi + 4));
+        vst1q_f16(reinterpret_cast<__fp16*>(x_mapped + xi), vcombine_f16(h0, h1));
+    }
+#endif
+    for (; xi < x_cnt; ++xi) x_mapped[xi] = fp32ToFp16(X[xi]);
+    err = cl_.api.clEnqueueUnmapMemObject(cl_.queue, cl_buf_[0], x_mapped, 0, nullptr, nullptr);
+    if (err != CL_SUCCESS) return false;
+
     float dummy = 0.0f;
-    cl_int err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[0], CL_FALSE, 0, szX, x_fp16_scratch_.data(), 0, nullptr, nullptr);
-    if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[1], CL_FALSE, 0, szW, W_fp16, 0, nullptr, nullptr);
+    err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[1], CL_FALSE, 0, szW, W_fp16, 0, nullptr, nullptr);
     if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[2], CL_FALSE, 0, szB, bias ? bias : &dummy, 0, nullptr, nullptr);
     if (err != CL_SUCCESS) return false;
 
@@ -1114,96 +1124,142 @@ bool GemmBackend::conv2dGpu(const float* X, int Cin, int H, int W_in,
     const size_t szY_max = max_M * Cout * 4;
 
     if (!ensureClBuf(0, szX_max, CL_MEM_READ_ONLY) ||
-        !ensureClBuf(1, szW, CL_MEM_READ_ONLY) ||
-        !ensureClBuf(2, szB, CL_MEM_READ_ONLY) ||
         !ensureClBuf(3, szY_max, CL_MEM_WRITE_ONLY)) {
         return false;
     }
 
     float dummy = 0.0f;
-    cl_int err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[1], CL_FALSE, 0, szW, w_fp16.data(), 0, nullptr, nullptr);
-    if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[2], CL_FALSE, 0, szB, bias ? bias : &dummy, 0, nullptr, nullptr);
-    if (err != CL_SUCCESS) return false;
+    cl_int err = CL_SUCCESS;
+    cl_mem memW = cl_.api.clCreateBuffer(cl_.context, CL_MEM_READ_ONLY | CL_MEM_USE_HOST_PTR, szW, w_fp16.data(), &err);
+    cl_mem memB = (err == CL_SUCCESS) ? cl_.api.clCreateBuffer(cl_.context, CL_MEM_READ_ONLY | CL_MEM_USE_HOST_PTR, szB, bias ? const_cast<float*>(bias) : &dummy, &err) : nullptr;
+    if (err != CL_SUCCESS || !memW || !memB) {
+        if (memB) cl_.api.clReleaseMemObject(memB);
+        if (memW) cl_.api.clReleaseMemObject(memW);
+        return false;
+    }
 
     int has_b = bias ? 1 : 0;
     cl_.api.clSetKernelArg(cl_k_fp16_, 0, sizeof(cl_mem), &cl_buf_[0]);
-    cl_.api.clSetKernelArg(cl_k_fp16_, 1, sizeof(cl_mem), &cl_buf_[1]);
-    cl_.api.clSetKernelArg(cl_k_fp16_, 2, sizeof(cl_mem), &cl_buf_[2]);
+    cl_.api.clSetKernelArg(cl_k_fp16_, 1, sizeof(cl_mem), &memW);
+    cl_.api.clSetKernelArg(cl_k_fp16_, 2, sizeof(cl_mem), &memB);
     cl_.api.clSetKernelArg(cl_k_fp16_, 3, sizeof(cl_mem), &cl_buf_[3]);
     cl_.api.clSetKernelArg(cl_k_fp16_, 5, sizeof(int), &Cout);
     cl_.api.clSetKernelArg(cl_k_fp16_, 6, sizeof(int), &K_pad);
     cl_.api.clSetKernelArg(cl_k_fp16_, 7, sizeof(int), &has_b);
 
-    x_fp16_scratch_.resize(max_M * K_pad);
-    std::vector<float> y_nhwc(max_M * Cout);
     const size_t hw_in = (size_t)H * W_in;
     const size_t hw_out = (size_t)Hout * Wout;
+    bool ok = true;
 
     for (int y0 = 0; y0 < Hout; y0 += strip_h) {
         const int cur_h = std::min(strip_h, Hout - y0);
         const int M = cur_h * Wout;
+        const size_t szX = (size_t)M * K_pad * 2;
+        const size_t szY = (size_t)M * Cout * 4;
 
-        // Parallel im2col -> fp16 via persistent ThreadPool
+        // Zero-copy map pinned UMA GPU buffer for direct parallel im2col -> fp16!
+        uint16_t* x_mapped = static_cast<uint16_t*>(
+            cl_.api.clEnqueueMapBuffer(cl_.queue, cl_buf_[0], CL_TRUE, CL_MAP_WRITE_INVALIDATE_REGION,
+                                       0, szX, 0, nullptr, nullptr, &err));
+        if (err != CL_SUCCESS || !x_mapped) { ok = false; break; }
+
         Dl2ThreadPool::global().parallelFor(cur_h, [&](int r0, int r1) {
             for (int r = r0; r < r1; ++r) {
                 const int oy = y0 + r;
                 const int iy0 = oy * stride - pad;
-                for (int ox = 0; ox < Wout; ++ox) {
-                    uint16_t* dst = x_fp16_scratch_.data() + (size_t)(r * Wout + ox) * K_pad;
-                    if (K == 1 && stride == 1 && pad == 0) {
-                        const size_t pos = (size_t)oy * W_in + ox;
-                        for (int ci = 0; ci < Cin; ++ci) {
-                            dst[ci] = fp32ToFp16(X[(size_t)ci * hw_in + pos]);
-                        }
-                    } else {
-                        const int ix0 = ox * stride - pad;
-                        int col = 0;
-                        for (int ci = 0; ci < Cin; ++ci) {
-                            const float* x_ci = X + (size_t)ci * hw_in;
-                            for (int ky = 0; ky < K; ++ky) {
-                                int iy = iy0 + ky;
-                                if (iy >= 0 && iy < H) {
-                                    const float* xr = x_ci + (size_t)iy * W_in;
-                                    for (int kx = 0; kx < K; ++kx) {
-                                        int ix = ix0 + kx;
+                if (K == 3 && stride == 1 && pad == 1 && oy > 0 && oy + 1 < H) {
+                    // Fast branchless interior path for 99.6% of 3x3 stride-1 pixels
+                    for (int ox = 0; ox < Wout; ++ox) {
+                        uint16_t* dst = x_mapped + (size_t)(r * Wout + ox) * K_pad;
+                        if (ox > 0 && ox + 1 < W_in) {
+                            int col = 0;
+                            for (int ci = 0; ci < Cin; ++ci) {
+                                const float* x_ci = X + (size_t)ci * hw_in;
+                                const float* r_up  = x_ci + (size_t)(oy - 1) * W_in + (ox - 1);
+                                const float* r_mid = x_ci + (size_t)oy * W_in + (ox - 1);
+                                const float* r_dn  = x_ci + (size_t)(oy + 1) * W_in + (ox - 1);
+                                dst[col + 0] = fp32ToFp16(r_up[0]);  dst[col + 1] = fp32ToFp16(r_up[1]);  dst[col + 2] = fp32ToFp16(r_up[2]);
+                                dst[col + 3] = fp32ToFp16(r_mid[0]); dst[col + 4] = fp32ToFp16(r_mid[1]); dst[col + 5] = fp32ToFp16(r_mid[2]);
+                                dst[col + 6] = fp32ToFp16(r_dn[0]);  dst[col + 7] = fp32ToFp16(r_dn[1]);  dst[col + 8] = fp32ToFp16(r_dn[2]);
+                                col += 9;
+                            }
+                        } else {
+                            int col = 0;
+                            for (int ci = 0; ci < Cin; ++ci) {
+                                const float* x_ci = X + (size_t)ci * hw_in;
+                                for (int ky = 0; ky < 3; ++ky) {
+                                    const float* xr = x_ci + (size_t)(oy + ky - 1) * W_in;
+                                    for (int kx = 0; kx < 3; ++kx) {
+                                        int ix = ox + kx - 1;
                                         dst[col++] = (ix >= 0 && ix < W_in) ? fp32ToFp16(xr[ix]) : 0u;
                                     }
-                                } else {
-                                    for (int kx = 0; kx < K; ++kx) dst[col++] = 0u;
                                 }
                             }
                         }
+                        for (int k = K_raw; k < K_pad; ++k) dst[k] = 0u;
                     }
-                    for (int k = K_raw; k < K_pad; ++k) dst[k] = 0u;
+                } else {
+                    for (int ox = 0; ox < Wout; ++ox) {
+                        uint16_t* dst = x_mapped + (size_t)(r * Wout + ox) * K_pad;
+                        if (K == 1 && stride == 1 && pad == 0) {
+                            const size_t pos = (size_t)oy * W_in + ox;
+                            for (int ci = 0; ci < Cin; ++ci) {
+                                dst[ci] = fp32ToFp16(X[(size_t)ci * hw_in + pos]);
+                            }
+                        } else {
+                            const int ix0 = ox * stride - pad;
+                            int col = 0;
+                            for (int ci = 0; ci < Cin; ++ci) {
+                                const float* x_ci = X + (size_t)ci * hw_in;
+                                for (int ky = 0; ky < K; ++ky) {
+                                    int iy = iy0 + ky;
+                                    if (iy >= 0 && iy < H) {
+                                        const float* xr = x_ci + (size_t)iy * W_in;
+                                        for (int kx = 0; kx < K; ++kx) {
+                                            int ix = ix0 + kx;
+                                            dst[col++] = (ix >= 0 && ix < W_in) ? fp32ToFp16(xr[ix]) : 0u;
+                                        }
+                                    } else {
+                                        for (int kx = 0; kx < K; ++kx) dst[col++] = 0u;
+                                    }
+                                }
+                            }
+                        }
+                        for (int k = K_raw; k < K_pad; ++k) dst[k] = 0u;
+                    }
                 }
             }
         });
 
-        const size_t szX = (size_t)M * K_pad * 2;
-        const size_t szY = (size_t)M * Cout * 4;
-        err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[0], CL_FALSE, 0, szX, x_fp16_scratch_.data(), 0, nullptr, nullptr);
-        if (err != CL_SUCCESS) return false;
+        err = cl_.api.clEnqueueUnmapMemObject(cl_.queue, cl_buf_[0], x_mapped, 0, nullptr, nullptr);
+        if (err != CL_SUCCESS) { ok = false; break; }
 
         cl_.api.clSetKernelArg(cl_k_fp16_, 4, sizeof(int), &M);
         size_t gsz[2] = {(size_t)((((Cout + 3) / 4 + 15) / 16) * 16), (size_t)((((M + 3) / 4 + 3) / 4) * 4)};
         size_t lsz[2] = {16, 4};
         err = cl_.api.clEnqueueNDRangeKernel(cl_.queue, cl_k_fp16_, 2, nullptr, gsz, lsz, 0, nullptr, nullptr);
-        if (err == CL_SUCCESS) {
-            err = cl_.api.clEnqueueReadBuffer(cl_.queue, cl_buf_[3], CL_TRUE, 0, szY, y_nhwc.data(), 0, nullptr, nullptr);
-        }
-        if (err != CL_SUCCESS) return false;
+        if (err != CL_SUCCESS) { ok = false; break; }
 
-        // Parallel NHWC -> NCHW scatter
+        // Zero-copy map pinned UMA GPU output buffer for direct parallel NHWC -> NCHW scatter!
+        const float* y_mapped = static_cast<const float*>(
+            cl_.api.clEnqueueMapBuffer(cl_.queue, cl_buf_[3], CL_TRUE, CL_MAP_READ,
+                                       0, szY, 0, nullptr, nullptr, &err));
+        if (err != CL_SUCCESS || !y_mapped) { ok = false; break; }
+
         Dl2ThreadPool::global().parallelFor(Cout, [&](int c0, int c1) {
             for (int co = c0; co < c1; ++co) {
                 float* y_co = Y + (size_t)co * hw_out + (size_t)y0 * Wout;
                 for (int m = 0; m < M; ++m) {
-                    y_co[m] = y_nhwc[(size_t)m * Cout + co];
+                    y_co[m] = y_mapped[(size_t)m * Cout + co];
                 }
             }
         });
+        cl_.api.clEnqueueUnmapMemObject(cl_.queue, cl_buf_[3], const_cast<float*>(y_mapped), 0, nullptr, nullptr);
     }
-    return true;
+
+    cl_.api.clReleaseMemObject(memB);
+    cl_.api.clReleaseMemObject(memW);
+    return ok;
 }
 
 bool GemmBackend::flashAttentionGpu(const float* Q, const float* K, const float* V, float* Out,
@@ -1259,20 +1315,7 @@ void GemmBackend::linearFp16(const float* X, const uint16_t* W_fp16, const float
             int m1 = std::max(kHmxTileM, std::min(M - 256, ((int)(M * hybrid_primary_ratio_) / kHmxTileM) * kHmxTileM));
             int m2 = M - m1;
             if (m1 > 0 && m2 > 0) {
-                // Enqueue OpenCL GPU asynchronously for [m1..M)
                 const size_t x2_cnt = (size_t)m2 * K;
-                x_fp16_scratch_.resize(x2_cnt);
-                const float* X2 = X + (size_t)m1 * K;
-                size_t xi = 0;
-#if defined(DL2_HAS_NEON_FP16)
-                for (; xi + 7 < x2_cnt; xi += 8) {
-                    float16x4_t h0 = vcvt_f16_f32(vld1q_f32(X2 + xi));
-                    float16x4_t h1 = vcvt_f16_f32(vld1q_f32(X2 + xi + 4));
-                    vst1q_f16(reinterpret_cast<__fp16*>(x_fp16_scratch_.data() + xi), vcombine_f16(h0, h1));
-                }
-#endif
-                for (; xi < x2_cnt; ++xi) x_fp16_scratch_[xi] = fp32ToFp16(X2[xi]);
-
                 const size_t szX = x2_cnt * 2;
                 const size_t szW = (size_t)N * K * 2;
                 const size_t szB = bias ? (size_t)N * 4 : 4;
@@ -1281,8 +1324,24 @@ void GemmBackend::linearFp16(const float* X, const uint16_t* W_fp16, const float
                     ensureClBuf(1, szW, CL_MEM_READ_ONLY) &&
                     ensureClBuf(2, szB, CL_MEM_READ_ONLY) &&
                     ensureClBuf(3, szY, CL_MEM_WRITE_ONLY)) {
+                    cl_int err = CL_SUCCESS;
+                    uint16_t* xm = static_cast<uint16_t*>(
+                        cl_.api.clEnqueueMapBuffer(cl_.queue, cl_buf_[0], CL_TRUE, CL_MAP_WRITE_INVALIDATE_REGION,
+                                                   0, szX, 0, nullptr, nullptr, &err));
+                    if (err == CL_SUCCESS && xm) {
+                        const float* X2 = X + (size_t)m1 * K;
+                        size_t xi = 0;
+#if defined(DL2_HAS_NEON_FP16)
+                        for (; xi + 7 < x2_cnt; xi += 8) {
+                            float16x4_t h0 = vcvt_f16_f32(vld1q_f32(X2 + xi));
+                            float16x4_t h1 = vcvt_f16_f32(vld1q_f32(X2 + xi + 4));
+                            vst1q_f16(reinterpret_cast<__fp16*>(xm + xi), vcombine_f16(h0, h1));
+                        }
+#endif
+                        for (; xi < x2_cnt; ++xi) xm[xi] = fp32ToFp16(X2[xi]);
+                        err = cl_.api.clEnqueueUnmapMemObject(cl_.queue, cl_buf_[0], xm, 0, nullptr, nullptr);
+                    }
                     float dummy = 0.0f;
-                    cl_int err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[0], CL_FALSE, 0, szX, x_fp16_scratch_.data(), 0, nullptr, nullptr);
                     if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[1], CL_FALSE, 0, szW, W_fp16, 0, nullptr, nullptr);
                     if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[2], CL_FALSE, 0, szB, bias ? bias : &dummy, 0, nullptr, nullptr);
                     if (err == CL_SUCCESS) {
@@ -1300,7 +1359,6 @@ void GemmBackend::linearFp16(const float* X, const uint16_t* W_fp16, const float
                         err = cl_.api.clEnqueueNDRangeKernel(cl_.queue, cl_k_fp16_, 2, nullptr, gsz, lsz, 0, nullptr, nullptr);
                         if (err == CL_SUCCESS) {
                             cl_.api.clFlush(cl_.queue);
-                            // Run QNN HTP NPU concurrently on [0..m1)
                             bool qnn_ok = linearFp16Qnn(X, W_fp16, bias, Y, m1, N, K);
                             cl_int rerr = cl_.api.clEnqueueReadBuffer(cl_.queue, cl_buf_[3], CL_TRUE, 0, szY, Y + (size_t)m1 * N, 0, nullptr, nullptr);
                             if (qnn_ok && rerr == CL_SUCCESS) return;
@@ -1309,21 +1367,10 @@ void GemmBackend::linearFp16(const float* X, const uint16_t* W_fp16, const float
                 }
             }
         } else if (!qnn_ready_ && M >= 512) {
-            // Non-Qualcomm (e.g. Mali / Pixel Tensor): concurrent OpenCL GPU + NEON CPU
+            // Non-Qualcomm (e.g. Mali / Pixel Tensor): concurrent OpenCL GPU (Persistent Pinned UMA) + NEON CPU
             int m1 = std::max(64, std::min(M - 64, ((int)(M * hybrid_primary_ratio_) / 32) * 32));
             int m2 = M - m1;
             const size_t x1_cnt = (size_t)m1 * K;
-            x_fp16_scratch_.resize(x1_cnt);
-            size_t xi = 0;
-#if defined(DL2_HAS_NEON_FP16)
-            for (; xi + 7 < x1_cnt; xi += 8) {
-                float16x4_t h0 = vcvt_f16_f32(vld1q_f32(X + xi));
-                float16x4_t h1 = vcvt_f16_f32(vld1q_f32(X + xi + 4));
-                vst1q_f16(reinterpret_cast<__fp16*>(x_fp16_scratch_.data() + xi), vcombine_f16(h0, h1));
-            }
-#endif
-            for (; xi < x1_cnt; ++xi) x_fp16_scratch_[xi] = fp32ToFp16(X[xi]);
-
             const size_t szX = x1_cnt * 2;
             const size_t szW = (size_t)N * K * 2;
             const size_t szB = bias ? (size_t)N * 4 : 4;
@@ -1332,8 +1379,23 @@ void GemmBackend::linearFp16(const float* X, const uint16_t* W_fp16, const float
                 ensureClBuf(1, szW, CL_MEM_READ_ONLY) &&
                 ensureClBuf(2, szB, CL_MEM_READ_ONLY) &&
                 ensureClBuf(3, szY, CL_MEM_WRITE_ONLY)) {
+                cl_int err = CL_SUCCESS;
+                uint16_t* xm = static_cast<uint16_t*>(
+                    cl_.api.clEnqueueMapBuffer(cl_.queue, cl_buf_[0], CL_TRUE, CL_MAP_WRITE_INVALIDATE_REGION,
+                                               0, szX, 0, nullptr, nullptr, &err));
+                if (err == CL_SUCCESS && xm) {
+                    size_t xi = 0;
+#if defined(DL2_HAS_NEON_FP16)
+                    for (; xi + 7 < x1_cnt; xi += 8) {
+                        float16x4_t h0 = vcvt_f16_f32(vld1q_f32(X + xi));
+                        float16x4_t h1 = vcvt_f16_f32(vld1q_f32(X + xi + 4));
+                        vst1q_f16(reinterpret_cast<__fp16*>(xm + xi), vcombine_f16(h0, h1));
+                    }
+#endif
+                    for (; xi < x1_cnt; ++xi) xm[xi] = fp32ToFp16(X[xi]);
+                    err = cl_.api.clEnqueueUnmapMemObject(cl_.queue, cl_buf_[0], xm, 0, nullptr, nullptr);
+                }
                 float dummy = 0.0f;
-                cl_int err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[0], CL_FALSE, 0, szX, x_fp16_scratch_.data(), 0, nullptr, nullptr);
                 if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[1], CL_FALSE, 0, szW, W_fp16, 0, nullptr, nullptr);
                 if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[2], CL_FALSE, 0, szB, bias ? bias : &dummy, 0, nullptr, nullptr);
                 if (err == CL_SUCCESS) {

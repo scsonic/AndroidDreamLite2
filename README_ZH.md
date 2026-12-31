@@ -90,8 +90,8 @@ ASFT 模型託管位置：[huggingface.co/evankuo/ASFT](https://huggingface.co/e
 | **QCS8550** (SD 8 Gen 2 · 16 GB) | **OpenCL** (Adreno 740) | DiT `42.59s` · VAE `18.20s` · **`66.85s`（1m 07s）** | — | **`1.77×`**（`118.3s → 66.9s`） |
 | **QCS8550** (SD 8 Gen 2 · 16 GB) | **Hybrid AUTO** (QNN NPU + OpenCL) | DiT `54.83s` · VAE `18.09s` · **`75.85s`（1m 16s）** | DiT `93.75s` · **`133.62s`（2m 14s）** | **`1.71×`**（`227.9s → 133.6s`） |
 | **QCS8550** (SD 8 Gen 2 · 16 GB) | **QNN HTP NPU** (Hexagon V73) | DiT `56.83s` · VAE `18.47s` · **`78.19s`（1m 18s）** | — | **`1.68×`**（`131.1s → 78.2s`） |
-| **Google Pixel 7** (Tensor G2 · 8 GB) | **Hybrid AUTO** (Mali-G710 + CPU) | DiT `105.59s` · VAE `43.70s` · **`155.97s`（2m 36s）** | DiT `278.92s` · **`367.06s`（6m 07s）** | **`1.97×`**（`306.5s → 156.0s`） |
-| **Galaxy A22 5G** (MT6833 · **4 GB RAM**) | **Hybrid AUTO** (Mali-G57 + CPU) | DiT `218.89s` · VAE `86.66s` · **`315.48s`（5m 15s）** | *（`1024×1024` 全程 0 OOM）* | **`2.00×–2.24×`**（`631s/705s → 315.5s`） |
+| **Google Pixel 7** (Tensor G2 · 8 GB) | **Hybrid AUTO** (Mali-G710 UMA 零拷貝 + CPU) | DiT `115.65s` · VAE `33.95s` · **`154.50s`（2m 35s）** | DiT `278.92s` · **`367.06s`（6m 07s）** | **`1.98×`**（`306.5s → 154.5s`） |
+| **Galaxy A22 5G** (MT6833 · **4 GB RAM**) | **Hybrid AUTO** (Mali-G57 UMA 零拷貝 + CPU) | DiT `206.57s` · VAE `77.84s` · **`296.83s`（4m 57s）** | *（`1024×1024` 全程 0 OOM）* | **`2.13×–2.38×`**（`631s/705s → 296.8s`） |
 
 *（QCS8550 基準 `GEMM 256×1152×1152`：Vulkan `333.5 GF`、OpenCL `225.6 GF`、QNN NPU `128.9 GF`、CPU `31.5 GF`。4 GB RAM 的 Galaxy A22 5G 在 `512×512` `W8A16` 模式下峰值記憶體 `Peak PSS` 僅 **`527.5 MB`** — [柴犬實測圖](docs/gallery/12_mtk_4gb_shiba_512.png)、[MTK Benchmark 截圖](docs/screenshots/08_mtk_a22_benchmark.png)。）*
 
