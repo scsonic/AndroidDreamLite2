@@ -7,7 +7,11 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -691,6 +695,7 @@ public class MainActivity extends AppCompatActivity {
         for (QueueJob job : jobs) {
             View card = inflater.inflate(R.layout.item_queue_job, queueListContainer, false);
             ImageView ivThumb = card.findViewById(R.id.ivJobThumb);
+            ImageView ivRefThumb = card.findViewById(R.id.ivJobRefThumb);
             TextView tvStat = card.findViewById(R.id.tvJobStatus);
             TextView tvMode = card.findViewById(R.id.tvJobMode);
             TextView tvTime = card.findViewById(R.id.tvJobTime);
@@ -729,6 +734,10 @@ public class MainActivity extends AppCompatActivity {
             }
 
             final boolean hasOut = !job.outputPath.isEmpty() && new File(job.outputPath).exists();
+            final Bitmap refCollage = (job.isI2i && !job.refPaths.isEmpty())
+                    ? buildRefCollageBitmap(job.refPaths, 256, 256)
+                    : null;
+
             if (hasOut) {
                 Bitmap thumb = decodeSampledBitmap(job.outputPath, 160, 160);
                 if (thumb != null) ivThumb.setImageBitmap(thumb);
@@ -738,9 +747,22 @@ public class MainActivity extends AppCompatActivity {
                         openFullscreenImageDialog(full);
                     }
                 });
-            } else if (job.isI2i && !job.refPaths.isEmpty() && new File(job.refPaths.get(0)).exists()) {
-                Bitmap thumb = decodeSampledBitmap(job.refPaths.get(0), 160, 160);
-                if (thumb != null) ivThumb.setImageBitmap(thumb);
+                if (refCollage != null) {
+                    Bitmap miniRefs = buildRefCollageBitmap(job.refPaths, 256, 152);
+                    ivRefThumb.setVisibility(View.VISIBLE);
+                    ivRefThumb.setImageBitmap(miniRefs != null ? miniRefs : refCollage);
+                    ivRefThumb.setOnClickListener(v -> openFullscreenImageDialog(
+                            buildRefCollageBitmap(job.refPaths, 1024, 1024)));
+                } else {
+                    ivRefThumb.setVisibility(View.GONE);
+                }
+            } else if (refCollage != null) {
+                ivThumb.setImageBitmap(refCollage);
+                ivThumb.setOnClickListener(v -> openFullscreenImageDialog(
+                        buildRefCollageBitmap(job.refPaths, 1024, 1024)));
+                ivRefThumb.setVisibility(View.GONE);
+            } else {
+                ivRefThumb.setVisibility(View.GONE);
             }
 
             btnMore.setOnClickListener(v -> {
@@ -843,6 +865,72 @@ public class MainActivity extends AppCompatActivity {
         opts.inJustDecodeBounds = false;
         opts.inSampleSize = inSample;
         return BitmapFactory.decodeFile(path, opts);
+    }
+
+    /**
+     * Build a 1–4 image collage thumbnail for Edit Image (I2I) queue items:
+     *   1 ref: full single cell
+     *   2 refs: left | right
+     *   3 refs: top-left | top-right, bottom full width
+     *   4 refs: 2x2 grid
+     */
+    private Bitmap buildRefCollageBitmap(List<String> refPaths, int outW, int outH) {
+        List<Bitmap> bmps = new ArrayList<>();
+        int reqCell = Math.max(outW, outH) / 2;
+        for (int i = 0; i < Math.min(refPaths.size(), 4); i++) {
+            String p = refPaths.get(i);
+            if (p != null && new File(p).exists()) {
+                Bitmap b = decodeSampledBitmap(p, reqCell, reqCell);
+                if (b != null) bmps.add(b);
+            }
+        }
+        if (bmps.isEmpty()) return null;
+
+        Bitmap out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        canvas.drawColor(Color.rgb(17, 19, 26));
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+
+        float gap = Math.max(2f, Math.min(outW, outH) * 0.015f);
+        float halfW = (outW - gap) * 0.5f;
+        float halfH = (outH - gap) * 0.5f;
+
+        int n = bmps.size();
+        if (n == 1) {
+            drawCenterCropped(canvas, bmps.get(0), new RectF(0, 0, outW, outH), paint);
+        } else if (n == 2) {
+            drawCenterCropped(canvas, bmps.get(0), new RectF(0, 0, halfW, outH), paint);
+            drawCenterCropped(canvas, bmps.get(1), new RectF(halfW + gap, 0, outW, outH), paint);
+        } else if (n == 3) {
+            drawCenterCropped(canvas, bmps.get(0), new RectF(0, 0, halfW, halfH), paint);
+            drawCenterCropped(canvas, bmps.get(1), new RectF(halfW + gap, 0, outW, halfH), paint);
+            drawCenterCropped(canvas, bmps.get(2), new RectF(0, halfH + gap, outW, outH), paint);
+        } else {
+            drawCenterCropped(canvas, bmps.get(0), new RectF(0, 0, halfW, halfH), paint);
+            drawCenterCropped(canvas, bmps.get(1), new RectF(halfW + gap, 0, outW, halfH), paint);
+            drawCenterCropped(canvas, bmps.get(2), new RectF(0, halfH + gap, halfW, outH), paint);
+            drawCenterCropped(canvas, bmps.get(3), new RectF(halfW + gap, halfH + gap, outW, outH), paint);
+        }
+        return out;
+    }
+
+    private void drawCenterCropped(Canvas canvas, Bitmap src, RectF dst, Paint paint) {
+        int sw = src.getWidth();
+        int sh = src.getHeight();
+        if (sw <= 0 || sh <= 0) return;
+        float dstRatio = dst.width() / dst.height();
+        float srcRatio = (float) sw / (float) sh;
+        Rect srcRect;
+        if (srcRatio > dstRatio) {
+            int cropW = Math.max(1, Math.round(sh * dstRatio));
+            int left = (sw - cropW) / 2;
+            srcRect = new Rect(left, 0, left + cropW, sh);
+        } else {
+            int cropH = Math.max(1, Math.round(sw / dstRatio));
+            int top = (sh - cropH) / 2;
+            srcRect = new Rect(0, top, sw, top + cropH);
+        }
+        canvas.drawBitmap(src, srcRect, dst, paint);
     }
 
     private void onImagePicked(Uri uri) {
