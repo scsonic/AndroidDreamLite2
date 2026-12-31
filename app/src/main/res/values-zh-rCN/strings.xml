@@ -21,6 +21,7 @@
     <string name="backend_label">Backend</string>
     <string name="precision_label">DiT 精度 (Precision)</string>
     <string name="btn_random">Random</string>
+    <string name="liteca_checkbox_label">启用 LiteCa 加速（Rank-1 AdaLN 缓存跳步，4 步略有画质差异）</string>
     <string name="btn_generate">加入 Queue 并生成</string>
     <string name="btn_cancel">取消当前</string>
     <string name="btn_save">保存 PNG</string>

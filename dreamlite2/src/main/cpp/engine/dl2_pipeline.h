@@ -26,6 +26,7 @@ struct GenerateParams {
     int height = 1024;
     int steps = 4;
     uint64_t seed = 42;
+    bool use_liteca = false; // Enable LiteCa (ICLR 2027) rank-1 AdaLN feature caching
     std::vector<RefImageRgb> ref_images; // 0 = T2I, 1 = Edit, 2..4 = Multi-Image Compose
 };
 

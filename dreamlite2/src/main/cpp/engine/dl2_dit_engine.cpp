@@ -450,13 +450,126 @@ void Dl2DitEngine::build3dMRope(int mid_h, int mid_w, const std::vector<std::pai
     }
 }
 
+bool Dl2DitEngine::computeLiteCaBasis(const std::vector<float>& timesteps,
+                                      std::vector<float>& w_msa,
+                                      std::vector<float>& w_mlp,
+                                      std::vector<float>& coords) {
+    if (!isLoaded() || timesteps.size() < 2) return false;
+    const int S = (int)timesteps.size();
+    const int D = (int)hdr_.dim;
+
+    auto runLinearGlobal = [&](const std::vector<float>& in, int M, int N, int K,
+                               const std::string& prefix, std::vector<float>& out) {
+        std::vector<uint16_t> w;
+        std::vector<float> b;
+        loadGlobalFp16(prefix + ".weight", w);
+        bool hb = loadGlobalF32(prefix + ".bias", b);
+        out.resize((size_t)M * N);
+        backend_->linearFp16(in.data(), w.data(), hb ? b.data() : nullptr, out.data(), M, N, K);
+    };
+
+    // Collect shared time-varying AdaLN gate trajectories [S, D]
+    std::vector<float> g_msa((size_t)S * D, 0.0f);
+    std::vector<float> g_mlp((size_t)S * D, 0.0f);
+    std::vector<float> mean_msa(D, 0.0f), mean_mlp(D, 0.0f);
+
+    for (int s = 0; s < S; ++s) {
+        std::vector<float> t_sin, t_emb1, t_emb2, timestep_proj;
+        computeSinusoidalTimestep(timesteps[s], 256, t_sin);
+        runLinearGlobal(t_sin, 1, D, 256, "time_embed.emb.timestep_embedder.linear_1", t_emb1);
+        for (float& v : t_emb1) v = silu(v);
+        runLinearGlobal(t_emb1, 1, D, D, "time_embed.emb.timestep_embedder.linear_2", t_emb2);
+        std::vector<float> t_emb2_silu(D);
+        for (int d = 0; d < D; ++d) t_emb2_silu[d] = silu(t_emb2[d]);
+        runLinearGlobal(t_emb2_silu, 1, 6 * D, D, "time_embed.linear", timestep_proj);
+
+        for (int d = 0; d < D; ++d) {
+            float gm = timestep_proj[2 * D + d];
+            float gf = timestep_proj[5 * D + d];
+            g_msa[(size_t)s * D + d] = gm;
+            g_mlp[(size_t)s * D + d] = gf;
+            mean_msa[d] += gm;
+            mean_mlp[d] += gf;
+        }
+    }
+    for (int d = 0; d < D; ++d) {
+        mean_msa[d] /= (float)S;
+        mean_mlp[d] /= (float)S;
+    }
+    for (int s = 0; s < S; ++s) {
+        for (int d = 0; d < D; ++d) {
+            g_msa[(size_t)s * D + d] -= mean_msa[d];
+            g_mlp[(size_t)s * D + d] -= mean_mlp[d];
+        }
+    }
+
+    // Build S x S temporal Gram matrix (LiteCa centered temporal SVD)
+    std::vector<double> gram((size_t)S * S, 0.0);
+    for (int i = 0; i < S; ++i) {
+        for (int j = i; j < S; ++j) {
+            double dot = 0.0;
+            const float* mi = g_msa.data() + (size_t)i * D;
+            const float* mj = g_msa.data() + (size_t)j * D;
+            const float* fi = g_mlp.data() + (size_t)i * D;
+            const float* fj = g_mlp.data() + (size_t)j * D;
+            for (int d = 0; d < D; ++d) {
+                dot += (double)mi[d] * mj[d] + (double)fi[d] * fj[d];
+            }
+            gram[(size_t)i * S + j] = dot;
+            gram[(size_t)j * S + i] = dot;
+        }
+    }
+
+    // Top eigenvector via power iteration
+    std::vector<double> u(S, 0.0), v(S, 0.0);
+    for (int s = 0; s < S; ++s) u[s] = (double)s - 0.5 * (double)(S - 1);
+    double unorm = 0.0;
+    for (double x : u) unorm += x * x;
+    unorm = std::sqrt(std::max(unorm, 1e-12));
+    for (double& x : u) x /= unorm;
+
+    double lambda = 0.0;
+    for (int it = 0; it < 40; ++it) {
+        std::fill(v.begin(), v.end(), 0.0);
+        for (int i = 0; i < S; ++i) {
+            double acc = 0.0;
+            for (int j = 0; j < S; ++j) acc += gram[(size_t)i * S + j] * u[j];
+            v[i] = acc;
+        }
+        double nrm = 0.0;
+        for (double x : v) nrm += x * x;
+        lambda = std::sqrt(nrm);
+        if (lambda <= 1e-12) break;
+        for (int i = 0; i < S; ++i) u[i] = v[i] / lambda;
+    }
+
+    w_msa.assign(D, 0.0f);
+    w_mlp.assign(D, 0.0f);
+    coords.assign(S, 0.0f);
+    if (lambda <= 1e-12) return true; // Gracefully degrades to K=0 residual cache
+
+    double sigma = std::sqrt(lambda);
+    for (int s = 0; s < S; ++s) coords[s] = (float)(sigma * u[s]);
+    for (int d = 0; d < D; ++d) {
+        double wm = 0.0, wf = 0.0;
+        for (int s = 0; s < S; ++s) {
+            wm += u[s] * (double)g_msa[(size_t)s * D + d];
+            wf += u[s] * (double)g_mlp[(size_t)s * D + d];
+        }
+        w_msa[d] = (float)(wm / sigma);
+        w_mlp[d] = (float)(wf / sigma);
+    }
+    return true;
+}
+
 bool Dl2DitEngine::runStep(const float* z_chw, int lat_h, int lat_w,
                            const float* text_embeds, const int32_t* text_mask, int l_text,
                            const std::vector<RefLatentInput>& refs,
                            float t_val,
                            std::vector<float>& out_velocity_chw,
                            StepTimings* timings,
-                           std::function<void(int, int)> layer_cb) {
+                           std::function<void(int, int)> layer_cb,
+                           LiteCaContext* liteca) {
     if (!isLoaded()) return false;
     if (lat_h % 4 != 0 || lat_w % 4 != 0) return false;
 
@@ -496,18 +609,7 @@ bool Dl2DitEngine::runStep(const float* z_chw, int lat_h, int lat_w,
     for (float& v : film_h) v = silu(v);
     runLinearGlobal(film_h, 1, D, D, "dl2_time_mlp.3", film_t);
 
-    // 2. Caption projection: pre-LN(1e-6) -> linear_1 -> GELU(tanh) -> linear_2 -> caption_norm(RMSNorm 1e-5)
-    std::vector<float> enc_ln((size_t)l_text * hdr_.caption_dim);
-    layerNormNoAffine(text_embeds, enc_ln.data(), l_text, (int)hdr_.caption_dim, 1e-6f);
-    std::vector<float> enc_h1, enc_h2;
-    runLinearGlobal(enc_ln, l_text, D, (int)hdr_.caption_dim, "caption_projection.linear_1", enc_h1);
-    for (float& v : enc_h1) v = geluTanh(v);
-    runLinearGlobal(enc_h1, l_text, D, D, "caption_projection.linear_2", enc_h2);
-    std::vector<float> cap_norm_w;
-    loadGlobalF32("caption_norm.weight", cap_norm_w);
-    rmsNorm1D(enc_h2.data(), cap_norm_w.data(), l_text, D, 1e-5f);
-
-    // 3. Down Wing (target + optional 1..4 references)
+    // 3. Down Wing (target latent)
     std::vector<float> mid_chw;
     std::vector<std::vector<float>> skips_L0, skips_L1;
     runDownWing(z_chw, lat_h, lat_w, film_t, mid_chw, &skips_L0, &skips_L1);
@@ -521,37 +623,73 @@ bool Dl2DitEngine::runStep(const float* z_chw, int lat_h, int lat_w,
         for (int p = 0; p < target_tokens; ++p)
             hidden[(size_t)p * D + c] = mid_chw[(size_t)c * target_tokens + p];
 
-    std::vector<std::pair<int, int>> ref_grids;
-    for (const auto& rf : refs) {
-        if (!rf.data || rf.lat_h <= 0 || rf.lat_w <= 0) continue;
-        std::vector<float> r_mid;
-        runDownWing(rf.data, rf.lat_h, rf.lat_w, film_t, r_mid, nullptr, nullptr);
-        int rh = rf.lat_h / 4, rw = rf.lat_w / 4;
-        int rtok = rh * rw;
-        size_t old_sz = hidden.size();
-        hidden.resize(old_sz + (size_t)rtok * D);
-        float* dst = hidden.data() + old_sz;
-        for (int c = 0; c < D; ++c)
-            for (int p = 0; p < rtok; ++p)
-                dst[(size_t)p * D + c] = r_mid[(size_t)c * rtok + p];
-        ref_grids.emplace_back(rh, rw);
-    }
-
-    const int total_tokens = (int)(hidden.size() / D);
-    std::vector<float> rope_cos, rope_sin;
-    build3dMRope(mid_h, mid_w, ref_grids, rope_cos, rope_sin);
-
     double down_ms = nowMs() - t0;
-
-    // 4. 20 Hybrid DiT Blocks (Layer-by-Layer Streaming!)
     double io_ms = 0.0, comp_ms = 0.0;
-    std::vector<float> norm_h((size_t)total_tokens * D);
-    std::vector<float> Q((size_t)total_tokens * D), K((size_t)total_tokens * D), V((size_t)total_tokens * D);
-    std::vector<float> attn_out((size_t)total_tokens * D), proj_out((size_t)total_tokens * D);
-    std::vector<float> cQ((size_t)total_tokens * D), cK((size_t)l_text * D), cV((size_t)l_text * D);
-    std::vector<float> ff1((size_t)total_tokens * MLP), ff2((size_t)total_tokens * D);
 
-    for (uint32_t li = 0; li < hdr_.num_layers; ++li) {
+    // LiteCa Skip Step: bypass ALL 20 DiT streaming layers + caption_proj + ref DownWings!
+    const bool do_liteca_skip = (liteca && liteca->enabled && liteca->is_skip_step
+                                 && liteca->anchor_residual.size() == hidden.size());
+    if (do_liteca_skip) {
+        double tc0 = nowMs();
+        const float dc = liteca->delta_coord;
+        const bool has_bank = (liteca->anchor_bank1.size() == hidden.size());
+        for (size_t i = 0; i < hidden.size(); ++i) {
+            hidden[i] += liteca->anchor_residual[i] + (has_bank ? dc * liteca->anchor_bank1[i] : 0.0f);
+        }
+        comp_ms = nowMs() - tc0;
+        if (layer_cb) layer_cb((int)hdr_.num_layers, (int)hdr_.num_layers);
+    } else {
+        // 2. Caption projection: pre-LN(1e-6) -> linear_1 -> GELU(tanh) -> linear_2 -> caption_norm(RMSNorm 1e-5)
+        std::vector<float> enc_ln((size_t)l_text * hdr_.caption_dim);
+        layerNormNoAffine(text_embeds, enc_ln.data(), l_text, (int)hdr_.caption_dim, 1e-6f);
+        std::vector<float> enc_h1, enc_h2;
+        runLinearGlobal(enc_ln, l_text, D, (int)hdr_.caption_dim, "caption_projection.linear_1", enc_h1);
+        for (float& v : enc_h1) v = geluTanh(v);
+        runLinearGlobal(enc_h1, l_text, D, D, "caption_projection.linear_2", enc_h2);
+        std::vector<float> cap_norm_w;
+        loadGlobalF32("caption_norm.weight", cap_norm_w);
+        rmsNorm1D(enc_h2.data(), cap_norm_w.data(), l_text, D, 1e-5f);
+
+        std::vector<std::pair<int, int>> ref_grids;
+        for (const auto& rf : refs) {
+            if (!rf.data || rf.lat_h <= 0 || rf.lat_w <= 0) continue;
+            std::vector<float> r_mid;
+            runDownWing(rf.data, rf.lat_h, rf.lat_w, film_t, r_mid, nullptr, nullptr);
+            int rh = rf.lat_h / 4, rw = rf.lat_w / 4;
+            int rtok = rh * rw;
+            size_t old_sz = hidden.size();
+            hidden.resize(old_sz + (size_t)rtok * D);
+            float* dst = hidden.data() + old_sz;
+            for (int c = 0; c < D; ++c)
+                for (int p = 0; p < rtok; ++p)
+                    dst[(size_t)p * D + c] = r_mid[(size_t)c * rtok + p];
+            ref_grids.emplace_back(rh, rw);
+        }
+
+        const int total_tokens = (int)(hidden.size() / D);
+        std::vector<float> rope_cos, rope_sin;
+        build3dMRope(mid_h, mid_w, ref_grids, rope_cos, rope_sin);
+
+        down_ms = nowMs() - t0;
+
+        // LiteCa Anchor recording: save target hidden_in & zero-init rank-1 bank1
+        const bool record_liteca = (liteca && liteca->enabled && liteca->record_anchor
+                                    && liteca->w_msa.size() == (size_t)D
+                                    && liteca->w_mlp.size() == (size_t)D);
+        std::vector<float> hidden_in_target;
+        if (record_liteca) {
+            hidden_in_target.assign(hidden.begin(), hidden.begin() + (size_t)target_tokens * D);
+            liteca->anchor_bank1.assign((size_t)target_tokens * D, 0.0f);
+        }
+
+        // 4. 20 Hybrid DiT Blocks (Layer-by-Layer Streaming!)
+        std::vector<float> norm_h((size_t)total_tokens * D);
+        std::vector<float> Q((size_t)total_tokens * D), K((size_t)total_tokens * D), V((size_t)total_tokens * D);
+        std::vector<float> attn_out((size_t)total_tokens * D), proj_out((size_t)total_tokens * D);
+        std::vector<float> cQ((size_t)total_tokens * D), cK((size_t)l_text * D), cV((size_t)l_text * D);
+        std::vector<float> ff1((size_t)total_tokens * MLP), ff2((size_t)total_tokens * D);
+
+        for (uint32_t li = 0; li < hdr_.num_layers; ++li) {
         double tio0 = nowMs();
         off_t loff = (off_t)(hdr_.layers_offset + (uint64_t)li * hdr_.layer_stride);
         if (!preadAll(fd_, layer_buf_.data(), (size_t)hdr_.layer_stride, loff)) return false;
@@ -690,6 +828,14 @@ bool Dl2DitEngine::runStep(const float* z_chw, int lat_h, int lat_w,
             const float* po = proj_out.data() + (size_t)t * D;
             for (int d = 0; d < D; ++d) hh[d] += gate_msa[d] * po[d];
         }
+        if (record_liteca) {
+            const float* wm = liteca->w_msa.data();
+            for (int t = 0; t < target_tokens; ++t) {
+                float* b1 = liteca->anchor_bank1.data() + (size_t)t * D;
+                const float* po = proj_out.data() + (size_t)t * D;
+                for (int d = 0; d < D; ++d) b1[d] += wm[d] * po[d];
+            }
+        }
 
         // 4.3 Cross-Attention (attn2: 16 heads x 72 dim)
         runLayerLinear(L_ATTN2_Q_W, L_ATTN2_Q_B, hidden.data(), cQ.data(), total_tokens, D, D);
@@ -752,10 +898,25 @@ bool Dl2DitEngine::runStep(const float* z_chw, int lat_h, int lat_w,
             const float* fo = ff2.data() + (size_t)t * D;
             for (int d = 0; d < D; ++d) hh[d] += gate_mlp[d] * fo[d];
         }
+        if (record_liteca) {
+            const float* wf = liteca->w_mlp.data();
+            for (int t = 0; t < target_tokens; ++t) {
+                float* b1 = liteca->anchor_bank1.data() + (size_t)t * D;
+                const float* fo = ff2.data() + (size_t)t * D;
+                for (int d = 0; d < D; ++d) b1[d] += wf[d] * fo[d];
+            }
+        }
 
         comp_ms += nowMs() - tc0;
         if (layer_cb) layer_cb((int)li + 1, (int)hdr_.num_layers);
     }
+    if (record_liteca) {
+        liteca->anchor_residual.resize((size_t)target_tokens * D);
+        for (size_t i = 0; i < liteca->anchor_residual.size(); ++i) {
+            liteca->anchor_residual[i] = hidden[i] - hidden_in_target[i];
+        }
+    }
+    } // end else (non-skip)
 
     // 5. Up Wing (decode target prefix only!)
     double tup0 = nowMs();

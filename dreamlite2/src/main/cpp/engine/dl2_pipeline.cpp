@@ -205,24 +205,53 @@ bool DreamLite2Pipeline::generate(const GenerateParams& params,
     std::normal_distribution<float> dist(0.0f, 1.0f);
     for (float& v : latents) v = dist(rng);
 
-    // 4. FlowMatch Euler Denoising Loop (4 steps default, CFG-free)
+    // 4. FlowMatch Euler Denoising Loop (4 steps default, CFG-free, optional LiteCa caching)
     double t2 = nowMs();
     std::vector<float> sigmas = buildFlowMatchSigmas(steps, H, W);
     std::vector<float> vel;
     const int total_dit_layers = steps * (int)dit_.header().num_layers;
 
+    LiteCaContext liteca;
+    std::vector<float> liteca_coords;
+    std::vector<bool> skip_step(steps, false);
+    if (params.use_liteca && steps >= 4) {
+        std::vector<float> ts(steps);
+        for (int s = 0; s < steps; ++s) ts[s] = sigmas[s] * 1000.0f;
+        if (dit_.computeLiteCaBasis(ts, liteca.w_msa, liteca.w_mlp, liteca_coords)) {
+            liteca.enabled = true;
+            // Warmup steps 0, 1 are always full anchors; final step (steps-1) is always full.
+            // Middle steps 2..(steps-2): skip every other step (for 4-step: skip step 2 -> 25% DiT speedup).
+            for (int s = 2; s <= steps - 2; s += 2) {
+                skip_step[s] = true;
+            }
+        }
+    }
+
+    int last_anchor_step = -1;
     for (int s = 0; s < steps; ++s) {
         if (cancel_flag_.load()) return false;
         float t_val = sigmas[s] * 1000.0f;
         float dt = sigmas[s + 1] - sigmas[s];
+
+        if (liteca.enabled) {
+            liteca.is_skip_step = skip_step[s];
+            liteca.record_anchor = (!skip_step[s] && (s + 1 < steps) && skip_step[s + 1]);
+            liteca.delta_coord = (skip_step[s] && last_anchor_step >= 0)
+                    ? (liteca_coords[s] - liteca_coords[last_anchor_step])
+                    : 0.0f;
+            if (!skip_step[s]) last_anchor_step = s;
+        }
 
         bool ok = dit_.runStep(
             latents.data(), lat_h, lat_w,
             text_embeds.data(), nullptr, l_text,
             ref_inputs, t_val, vel, nullptr,
             [&](int li, int nlayers) {
-                if (progress_cb) progress_cb("dit", s * nlayers + li, total_dit_layers);
-            });
+                if (progress_cb) progress_cb(
+                        (liteca.enabled && liteca.is_skip_step) ? "dit (LiteCa)" : "dit",
+                        s * nlayers + li, total_dit_layers);
+            },
+            liteca.enabled ? &liteca : nullptr);
         if (!ok || cancel_flag_.load()) return false;
 
         for (size_t i = 0; i < latents.size(); ++i) {

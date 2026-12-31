@@ -68,11 +68,23 @@ ASFT 模型託管位置：[huggingface.co/evankuo/ASFT](https://huggingface.co/e
 | :---: | :---: | :---: | :---: |
 | ![亞洲女孩參考圖](docs/gallery/08_compose3_girl.png) | ![草帽參考圖](docs/gallery/08_compose3_hat.png) | ![金框眼鏡參考圖](docs/gallery/08_compose3_glasses.png) | ![三圖合成結果](docs/gallery/08_compose3_result.png) |
 
+### 4. QCS8550 (`a8a03486`) 最新實機計時範例與 GEMM Benchmark
+
+| 範例 | Backend 與解析度 | 各階段實測耗時 (4-step) | 輸出結果 |
+| :--- | :--- | :--- | :---: |
+| **文生圖 (T2I)：太空白貓** | Qualcomm QNN HTP NPU<br>`512×512` (W16A16) | **Total `33.68s`**<br>TE `5.00s` · DiT `20.79s` · VAE `7.88s` | ![太空白貓 NPU](docs/gallery/09_qcs8550_t2i_cat_npu.png) |
+| **修圖 (Edit Image)：吉卜力水彩風** | Qualcomm QNN HTP NPU<br>`512×512` (W16A16) | **Total `53.16s`**<br>TE `5.88s` · VAE_enc `7.27s` · DiT `32.09s` · VAE_dec `7.92s` | ![水彩風格修圖 NPU](docs/gallery/10_qcs8550_edit_watercolor_npu.png) |
+| **文生圖 (T2I)：楓紅瀑布茶屋** | Vulkan 1.3 Adreno 740<br>`1024×1024` (W16A16) | **Total `203.27s`**<br>TE `5.10s` · DiT `140.28s` · VAE `57.87s` | ![茶屋 1024 Vulkan](docs/gallery/11_qcs8550_t2i_1024_vulkan.png) |
+
+**QCS8550 (`a8a03486`) App 內建 GEMM Benchmark（`256×1152×1152`，3 次預熱 + 15 次實測取最快 80%）** — 最快為 **Vulkan W8A16 `13.72 ms`（`49.5 GFLOPS`、`1.61×`、`err=0.0000`）**：
+
+![QCS8550 GEMM Benchmark](docs/screenshots/07_qcs8550_benchmark.png)
+
 ---
 
 ## Android App 功能 (`com.scsonic.dreamlite2`)
 
-- **文生圖 (Text-to-Image)**：支援中英文 `Prompt`、**歷史 Prompt 清單快速選取**（直接帶入 `Queue` 中曾用過的 Prompt）、多組長寬比 `Resolution`、`Steps`、預設隨機可自訂 `Seed`、`W16A16 / W8A16` DiT 精度切換與 `Backend` 選擇。
+- **文生圖 (Text-to-Image)**：支援中英文 `Prompt`、**歷史 Prompt 清單快速選取**、內建與永久保存 **`Custom…` 自訂解析度**（32 倍數、單邊最高 `2048 px`）、`Steps`、預設隨機可自訂 `Seed`、`W16A16 / W8A16` DiT 精度切換、可開關 **LiteCa (`ICLR 2027`) Rank-1 AdaLN 特徵快取加速**（僅占 `<10 MB` RAM，4 步 DiT 約快 `1.25×`）與 `Backend` 選擇。
 - **圖生圖與四圖參考 (Image-to-Image / Compose)**：提供 **4 組參考圖槽位 (`Ref 1`–`Ref 4`)**，生成結果可一鍵「送去編輯」。
 - **互動照片編輯器 (`InteractiveEditCanvasView`)**：
   - **畫線模式 (Line Mode)**：純自由筆刷（8 色 + 粗細可調、復原／清空），線就是線，不會自動改動 `Prompt`。

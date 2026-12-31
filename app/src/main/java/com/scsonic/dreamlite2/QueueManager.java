@@ -123,7 +123,7 @@ public class QueueManager {
     }
 
     public QueueJob enqueue(boolean isI2i, String prompt, int width, int height, int steps,
-                            long seed, int backendId, int ditPrecision, List<Bitmap> refBitmaps) {
+                            long seed, int backendId, int ditPrecision, boolean useLiteCa, List<Bitmap> refBitmaps) {
         QueueJob job = new QueueJob();
         job.id = UUID.randomUUID().toString().substring(0, 8);
         job.createdAtMs = System.currentTimeMillis();
@@ -135,6 +135,7 @@ public class QueueManager {
         job.seed = seed;
         job.backendId = backendId;
         job.ditPrecision = ditPrecision;
+        job.useLiteCa = useLiteCa;
         job.status = QueueJob.STATUS_PENDING;
 
         if (isI2i && refBitmaps != null) {
@@ -254,7 +255,7 @@ public class QueueManager {
         }
 
         DreamLite2Engine.GenerationResult res = engine.generate(
-                job.prompt, job.width, job.height, job.steps, job.seed, refs,
+                job.prompt, job.width, job.height, job.steps, job.seed, job.useLiteCa, refs,
                 (stage, cur, tot) -> {
                     int pct = tot > 0 ? (cur * 100 / tot) : 0;
                     job.progressText = String.format(Locale.US, "[%s] %s %d/%d (%d%%)",

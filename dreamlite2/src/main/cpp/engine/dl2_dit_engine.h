@@ -25,6 +25,19 @@ struct StepTimings {
     double total_ms = 0.0;
 };
 
+// LiteCa (ICLR 2027) rank-1 AdaLN gate-weighted feature cache context.
+// Memory overhead: only 2 x [target_tokens, D] (~9.4 MB at 1024x1024).
+struct LiteCaContext {
+    bool enabled = false;
+    bool is_skip_step = false;
+    bool record_anchor = false;
+    float delta_coord = 0.0f;
+    std::vector<float> w_msa;           // [D] rank-1 temporal SVD weight for gate_msa
+    std::vector<float> w_mlp;           // [D] rank-1 temporal SVD weight for gate_mlp
+    std::vector<float> anchor_residual; // [target_tokens * D]
+    std::vector<float> anchor_bank1;    // [target_tokens * D]
+};
+
 // Layer-by-layer streaming W16A16 DreamLite2 Hybrid DiT Engine (20 blocks: 2 Full + 16 Linear + 2 Full).
 // Streams each ~34.6 MB layer blob from ASFT via pread() + posix_fadvise(DONTNEED), keeping peak RAM low.
 class Dl2DitEngine {
@@ -39,6 +52,12 @@ public:
     bool isLoaded() const { return fd_ >= 0 && backend_ != nullptr; }
     const Dl2FileHeader& header() const { return hdr_; }
 
+    // Precompute LiteCa centered temporal SVD rank-1 gate basis across denoising timesteps (<0.5 ms).
+    bool computeLiteCaBasis(const std::vector<float>& timesteps,
+                            std::vector<float>& w_msa,
+                            std::vector<float>& w_mlp,
+                            std::vector<float>& coords);
+
     // Run one denoising step.
     // z_chw: [32, lat_h, lat_w] fp32 (lat_h, lat_w must be divisible by 4)
     // text_embeds: [l_text, 1024] fp32
@@ -51,7 +70,8 @@ public:
                  float t_val,
                  std::vector<float>& out_velocity_chw,
                  StepTimings* timings = nullptr,
-                 std::function<void(int, int)> layer_cb = nullptr);
+                 std::function<void(int, int)> layer_cb = nullptr,
+                 LiteCaContext* liteca = nullptr);
 
 private:
     struct GlobalTensor {

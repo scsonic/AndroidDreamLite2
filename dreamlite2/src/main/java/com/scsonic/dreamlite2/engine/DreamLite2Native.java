@@ -36,6 +36,7 @@ public final class DreamLite2Native {
             int height,
             int steps,
             long seed,
+            boolean useLiteCa,
             byte[][] refRgbList,
             int[] refWidths,
             int[] refHeights,

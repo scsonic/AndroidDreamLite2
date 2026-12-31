@@ -92,7 +92,7 @@ JNIEXPORT jbyteArray JNICALL
 Java_com_scsonic_dreamlite2_engine_DreamLite2Native_nativeGenerate(
         JNIEnv* env, jclass,
         jstring jPrompt,
-        jint width, jint height, jint steps, jlong seed,
+        jint width, jint height, jint steps, jlong seed, jboolean useLiteCa,
         jobjectArray jRefBytesArr, jintArray jRefWidths, jintArray jRefHeights,
         jobject jCallback, jdoubleArray jOutTimingsMs) {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -104,6 +104,7 @@ Java_com_scsonic_dreamlite2_engine_DreamLite2Native_nativeGenerate(
     params.height = (int)height;
     params.steps = (int)steps;
     params.seed = (uint64_t)seed;
+    params.use_liteca = (useLiteCa == JNI_TRUE);
 
     if (jRefBytesArr && jRefWidths && jRefHeights) {
         jsize nref = env->GetArrayLength(jRefBytesArr);

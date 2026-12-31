@@ -68,11 +68,23 @@ Composing 3 separate `1024×1024` reference images — placing the woven straw h
 | :---: | :---: | :---: | :---: |
 | ![Asian Girl Ref](docs/gallery/08_compose3_girl.png) | ![Straw Hat Ref](docs/gallery/08_compose3_hat.png) | ![Round Glasses Ref](docs/gallery/08_compose3_glasses.png) | ![3-Ref Compose Result](docs/gallery/08_compose3_result.png) |
 
+### 4. Additional Timed T2I & Edit Image Runs + GEMM Benchmark on QCS8550 (`a8a03486`)
+
+| Example | Backend & Resolution | Exact Stage Timings (4-step) | Result |
+| :--- | :--- | :--- | :---: |
+| **T2I: White Cat Astronaut** | Qualcomm QNN HTP NPU<br>`512×512` (W16A16) | **Total `33.68s`**<br>TE `5.00s` · DiT `20.79s` · VAE `7.88s` | ![Cat Astronaut NPU](docs/gallery/09_qcs8550_t2i_cat_npu.png) |
+| **Edit Image (I2I): Watercolor Style** | Qualcomm QNN HTP NPU<br>`512×512` (W16A16) | **Total `53.16s`**<br>TE `5.88s` · VAE_enc `7.27s` · DiT `32.09s` · VAE_dec `7.92s` | ![Watercolor Edit NPU](docs/gallery/10_qcs8550_edit_watercolor_npu.png) |
+| **T2I: Autumn Mountain Tea House** | Vulkan 1.3 Adreno 740<br>`1024×1024` (W16A16) | **Total `203.27s`**<br>TE `5.10s` · DiT `140.28s` · VAE `57.87s` | ![Tea House 1024 Vulkan](docs/gallery/11_qcs8550_t2i_1024_vulkan.png) |
+
+**In-App Stabilized GEMM Benchmark (`256×1152×1152`, 3 warmup + 15 runs, trimmed mean of fastest 80%) on QCS8550 (`a8a03486`)** — fastest: **Vulkan W8A16 `13.72 ms` (`49.5 GFLOPS`, `1.61×`, `err=0.0000`)**:
+
+![QCS8550 GEMM Benchmark](docs/screenshots/07_qcs8550_benchmark.png)
+
 ---
 
 ## Android App Features (`com.scsonic.dreamlite2`)
 
-- **Text-to-Image (T2I)**: Prompt input with **Prompt History** quick-picker (re-use any previous prompt from your Queue), resolution buckets (`512×512` up to `1408×704`), Steps, Random-by-default Seed (or manual entry), DiT Precision (`W16A16` / `W8A16`), and Backend selector (`Auto` / `CPU` / `OpenCL` / `Vulkan` / `Qualcomm NPU`).
+- **Text-to-Image (T2I)**: Prompt input with **Prompt History** quick-picker (re-use any previous prompt from your Queue), resolution buckets (`512×512` up to `2048×256` via persistent `Custom…` dialog), Steps, Random-by-default Seed, DiT Precision (`W16A16` / `W8A16`), optional **LiteCa (`ICLR 2027`) Rank-1 AdaLN Feature Caching** checkbox (`~1.25×` faster DiT on 4 steps with `<10 MB` cache), and Backend selector (`Auto` / `CPU` / `OpenCL` / `Vulkan` / `Qualcomm NPU`).
 - **Image-to-Image & 4-Reference Compose**: Up to **4 reference image slots** (`Ref 1`–`Ref 4`) with one-tap "Send to Edit" from generated outputs.
 - **Interactive Photo Editor (`InteractiveEditCanvasView`)**:
   - **Line Mode**: Freehand sketch strokes with 8 colors and adjustable stroke width (lines stay purely visual without altering your prompt).

@@ -23,6 +23,7 @@ public class QueueJob {
     public long seed;
     public int backendId;
     public int ditPrecision = 0; // 0 = W16A16, 1 = W8A16
+    public boolean useLiteCa = false;
     public String backendName = "";
     public String status = STATUS_PENDING;
     public String progressText = "";
@@ -46,6 +47,7 @@ public class QueueJob {
             o.put("seed", seed);
             o.put("backendId", backendId);
             o.put("ditPrecision", ditPrecision);
+            o.put("useLiteCa", useLiteCa);
             o.put("backendName", backendName);
             o.put("status", STATUS_RUNNING.equals(status) ? STATUS_PENDING : status);
             o.put("teMs", teMs);
@@ -72,6 +74,7 @@ public class QueueJob {
         j.seed = o.optLong("seed", 42L);
         j.backendId = o.optInt("backendId", 0);
         j.ditPrecision = o.optInt("ditPrecision", 0);
+        j.useLiteCa = o.optBoolean("useLiteCa", false);
         j.backendName = o.optString("backendName", "");
         j.status = o.optString("status", STATUS_DONE);
         if (STATUS_RUNNING.equals(j.status)) j.status = STATUS_PENDING;

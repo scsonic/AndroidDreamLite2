@@ -21,6 +21,7 @@
     <string name="backend_label">Backend</string>
     <string name="precision_label">DiT Precision</string>
     <string name="btn_random">Random</string>
+    <string name="liteca_checkbox_label">LiteCa Acceleration (rank-1 AdaLN cache — faster DiT, slight 4-step diff)</string>
     <string name="btn_generate">Add to Queue / Generate</string>
     <string name="btn_cancel">Cancel</string>
     <string name="btn_save">Save PNG</string>

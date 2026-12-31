@@ -152,6 +152,7 @@ public class DreamLite2Engine {
             int height,
             int steps,
             long seed,
+            boolean useLiteCa,
             List<Bitmap> refBitmaps,
             DreamLite2Native.ProgressCallback callback) {
         if (!loaded) return null;
@@ -176,7 +177,7 @@ public class DreamLite2Engine {
 
         double[] timings = new double[5];
         byte[] rgb = DreamLite2Native.nativeGenerate(
-                prompt, width, height, steps, seed,
+                prompt, width, height, steps, seed, useLiteCa,
                 refBytes, refW, refH, callback, timings);
         if (rgb == null || rgb.length < width * height * 3) return null;
 

@@ -26,6 +26,7 @@ import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -107,6 +108,7 @@ public class MainActivity extends AppCompatActivity {
             {"ASFT Container & Weights (evankuo/ASFT · Apache-2.0)", "https://huggingface.co/evankuo/ASFT/tree/main"},
             {"Qwen3.5-0.8B Text Encoder (Alibaba Qwen Team · Apache-2.0)", "https://huggingface.co/Qwen/Qwen3.5-0.8B"},
             {"TAEF2 / TAESD Tiny VAE (Ollin Boer Bohan · MIT)", "https://github.com/madebyollin/taesd"},
+            {"LiteCa Feature Caching (NYCU · ICLR 2027 · Apache-2.0)", "https://github.com/samynhn/LiteCa"},
     };
 
     private static final int[] COLOR_VALUES = {
@@ -147,6 +149,7 @@ public class MainActivity extends AppCompatActivity {
     private Button btnDownloadModels, btnCancelDownload, btnOpenCanvasEditor;
     private Button btnTogglePauseQueue, btnClearFinishedQueue, btnRunBenchmark;
     private EditText etPrompt, etSteps, etSeed, etDownloadUrl;
+    private CheckBox cbUseLiteCa;
     private Spinner spResolution, spBackend, spPrecision;
     private ProgressBar progressGen, progressDownload;
     private TextView tvStatus, tvTopBackendBadge, tvModelDir, tvModelFilesStatus, tvDownloadStatus, tvHardwareInfo;
@@ -207,6 +210,7 @@ public class MainActivity extends AppCompatActivity {
         etPrompt = findViewById(R.id.etPrompt);
         etSteps = findViewById(R.id.etSteps);
         etSeed = findViewById(R.id.etSeed); // Empty by default = Random!
+        cbUseLiteCa = findViewById(R.id.cbUseLiteCa);
         etDownloadUrl = findViewById(R.id.etDownloadUrl);
         etDownloadUrl.setText(ModelDownloader.DEFAULT_BASE_URL);
 
@@ -651,7 +655,8 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
-        QueueJob job = queueManager.enqueue(isI2iMode, prompt, width, height, steps, seed, backendId, ditPrecision, refs);
+        boolean useLiteCa = cbUseLiteCa != null && cbUseLiteCa.isChecked();
+        QueueJob job = queueManager.enqueue(isI2iMode, prompt, width, height, steps, seed, backendId, ditPrecision, useLiteCa, refs);
         int pending = queueManager.getPendingCount();
         Toast.makeText(this, getString(R.string.queue_added_toast, job.seed, pending), Toast.LENGTH_SHORT).show();
         refreshQueueUi();
@@ -731,6 +736,7 @@ public class MainActivity extends AppCompatActivity {
             tvTime.setText(job.createdAtMs > 0 ? timeFmt.format(new Date(job.createdAtMs)) : "");
             tvPrompt.setText(job.prompt);
             String precTag = (job.ditPrecision == 1) ? "W8A16" : "W16A16";
+            if (job.useLiteCa) precTag += "+LiteCa";
             tvMeta.setText(String.format(Locale.US, "%dx%d | %s | Steps %d | Seed %d | %s",
                     job.width, job.height, precTag, job.steps, job.seed,
                     job.backendName.isEmpty() ? BACKEND_LABELS[Math.max(0, Math.min(job.backendId, BACKEND_LABELS.length - 1))] : job.backendName));
@@ -843,6 +849,9 @@ public class MainActivity extends AppCompatActivity {
         }
         if (job.ditPrecision >= 0 && job.ditPrecision < PRECISION_LABELS.length) {
             spPrecision.setSelection(job.ditPrecision);
+        }
+        if (cbUseLiteCa != null) {
+            cbUseLiteCa.setChecked(job.useLiteCa);
         }
 
         // Clear & restore reference images if I2I

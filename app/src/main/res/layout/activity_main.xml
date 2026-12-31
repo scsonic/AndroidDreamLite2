@@ -306,6 +306,18 @@
                         android:textSize="12sp" />
                 </LinearLayout>
 
+                <!-- LiteCa Feature Caching Toggle -->
+                <CheckBox
+                    android:id="@+id/cbUseLiteCa"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:buttonTint="@color/accent_secondary"
+                    android:checked="false"
+                    android:text="@string/liteca_checkbox_label"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp" />
+
                 <!-- Generate / Cancel Buttons -->
                 <LinearLayout
                     android:layout_width="match_parent"
