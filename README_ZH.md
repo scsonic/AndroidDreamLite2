@@ -145,7 +145,7 @@ python3 converter/convert_dreamlite2_to_asft.py \
 ---
 
 ## 授權與致謝 (Licenses)
-- **DreamLite2**：ByteDance (`CC-BY-NC-4.0`) — [echrao.github.io/DreamLite2](https://echrao.github.io/DreamLite2/)
+- **DreamLite2**：ByteDance (`CC-BY-NC-4.0`) — [專案首頁](https://echrao.github.io/DreamLite2/) | [Hugging Face (`ByteDance/DreamLite2`)](https://huggingface.co/ByteDance/DreamLite2)
 - **Qwen3.5-0.8B**：Alibaba Qwen Team (`Apache-2.0`)
 - **TAEF2 / TAESD**：Ollin Boer Bohan (`MIT`)
-- **ASFT 容器與 Android 引擎**：`com.scsonic.dreamlite2` (`Apache-2.0`)
+- **ASFT 容器與 Android 引擎**：`com.scsonic.dreamlite2` (`Apache-2.0`) — [ASFT 模型庫 (`evankuo/ASFT`)](https://huggingface.co/evankuo/ASFT/tree/main)
