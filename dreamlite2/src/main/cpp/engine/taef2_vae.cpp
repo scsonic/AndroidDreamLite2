@@ -1,5 +1,6 @@
 #include "taef2_vae.h"
 #include "dl2_math.h"
+#include "dl2_thread_pool.h"
 
 #include <algorithm>
 #include <cmath>
@@ -32,17 +33,7 @@ static bool preadAll(int fd, void* dst, size_t bytes, off_t offset) {
 }
 
 static void parallelFor(int total, const std::function<void(int, int)>& fn) {
-    if (total <= 0) return;
-    int nt = std::min((int)std::max(1u, std::min(8u, std::thread::hardware_concurrency())), total);
-    if (nt <= 1) { fn(0, total); return; }
-    std::vector<std::thread> pool;
-    int chunk = (total + nt - 1) / nt;
-    for (int t = 1; t < nt; ++t) {
-        int s = t * chunk, e = std::min(total, s + chunk);
-        if (s < e) pool.emplace_back(fn, s, e);
-    }
-    fn(0, std::min(total, chunk));
-    for (auto& th : pool) th.join();
+    Dl2ThreadPool::global().parallelFor(total, fn);
 }
 
 }  // namespace
@@ -154,6 +145,14 @@ void Taef2Vae::runConv2d(const std::vector<float>& x, int Cin, int H, int W,
     Hout = (H + 2 * pad - K) / stride + 1;
     Wout = (W + 2 * pad - K) / stride + 1;
     out.resize((size_t)Cout * Hout * Wout);
+
+    // GPU-accelerated Conv2d (OpenCL) when backend has OpenCL GPU available!
+    if (backend_ && (size_t)Cout * Hout * Wout >= 16384 &&
+        backend_->conv2dGpu(x.data(), Cin, H, W, weight.data(),
+                            bias.empty() ? nullptr : bias.data(),
+                            Cout, K, stride, pad, out.data(), Hout, Wout)) {
+        return;
+    }
 
     parallelFor(Cout, [&](int co0, int co1) {
         for (int co = co0; co < co1; ++co) {

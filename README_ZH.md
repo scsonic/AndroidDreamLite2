@@ -76,25 +76,26 @@ ASFT 模型託管位置：[huggingface.co/evankuo/ASFT](https://huggingface.co/e
 | :---: | :---: |
 | ![LiteCa OFF 1024](docs/gallery/10_liteca_off_1024.png) | ![LiteCa ON 1024](docs/gallery/10_liteca_on_1024.png) |
 
-### 5. 三機全後端 `1024×1024` 統一基準測試（Zero-Barrier 4×4 Register-Tiled GPU + QNN NPU + ASFT Streaming）
+### 5. 三機全後端 `1024×1024` 統一基準測試（GPU VAE + 非同步分層預取 + 持久 ThreadPool + 異質多引擎並聯）
 
-以下所有數據皆於升級 **Zero-Barrier 4×4 Register-Tiled OpenCL / Vulkan Kernel** 與 **持久重用 GPU Buffers** 後，以相同 Prompt、`Seed 42`、`4-step CFG-free`、`W16A16` 實機測得，涵蓋 **高通旗艦（16 GB）**、**Google Pixel 7（8 GB）** 與 **入門 MTK 4 GB RAM 手機（連 `1024×1024` 修圖也全程 0 OOM！）**：
+以下所有數據皆以相同 Prompt、`Seed 42`、`4-step CFG-free`、`W16A16`（不改動現有 `W16A16 / W8A16` 模型）實機測得，整合以下核心加速：
+- **分塊 GPU `im2col + GEMM` TAEF2 VAE**（單次 strip 上限 `24 MiB`，VAE 解碼快 **3.2×** 且 **4 GB RAM 手機全程 0 OOM**）
+- **雙槽非同步分層預取 (`2-Slot Async RingStreamer`)**：背景執行緒預讀下一層權重並交錯釋放 Page Cache，隱藏磁碟 I/O
+- **持久執行緒池 (`Dl2ThreadPool`)**：消除每次 `Conv2d` / `GEMM` / `Attention` 重複建立與銷毀執行緒的開銷
+- **動態異質多引擎並聯 (`AUTO`)**：高通平台並聯 **QNN NPU + OpenCL GPU**，Mali / Tensor 平台並聯 **OpenCL GPU + NEON CPU**（EMA 動態切分比例）
+- **QNN HTP NPU `kHmxTileN=1024` + ARM64 NEON FP16 打包**
 
-| 裝置（SoC / RAM） | Backend | GEMM (`256×1152×1152`) | **T2I `1024×1024`**（DiT / **Total**） | **藍線貓耳修圖 `1024×1024`**（DiT / **Total**） |
+| 裝置（SoC / RAM） | Backend | **T2I `1024×1024`**（DiT / VAE / **Total**） | **藍線貓耳修圖 `1024×1024`**（DiT / **Total**） | 相比優化前加速 |
 | :--- | :--- | :---: | :---: | :---: |
-| **QCS8550** (SD 8 Gen 2 · 16 GB) | **OpenCL** (Adreno 740) | `3.01 ms` (`225.6 GF`) | DiT `52.63s` · **`118.31s`（1m 58s）** | DiT `109.07s` · **`227.94s`（3m 48s）** |
-| **QCS8550** (SD 8 Gen 2 · 16 GB) | **Vulkan 1.3** (Adreno 740) | **`2.04 ms` (`333.5 GF`)** | DiT `60.04s` · **`121.40s`（2m 01s）** | DiT `122.95s` · **`235.61s`（3m 56s）** |
-| **QCS8550** (SD 8 Gen 2 · 16 GB) | **QNN HTP NPU** (Hexagon V73) | `5.27 ms` (`128.9 GF`) | DiT `67.71s` · **`131.06s`（2m 11s）** | DiT `132.37s` · **`247.15s`（4m 07s）** |
-| **QCS8550** (SD 8 Gen 2 · 16 GB) | **CPU** (8 threads) | `21.56 ms` (`31.5 GF`) | DiT `104.90s` · **`168.42s`（2m 48s）** | DiT `197.29s` · **`312.02s`（5m 12s）** |
-| **Google Pixel 7** (Tensor G2 · 8 GB) | **OpenCL** (Mali-G710) | `27.37 ms` (`24.8 GF`) | DiT `159.53s` · **`306.52s`（5m 07s）** | DiT `323.03s` · **`637.94s`（10m 38s）** |
-| **Google Pixel 7** (Tensor G2 · 8 GB) | **Vulkan 1.3** (Mali-G710) | `21.21 ms` (`32.0 GF`) | DiT `159.68s` · **`321.22s`（5m 21s）** | DiT `323.75s` · **`646.61s`（10m 47s）** |
-| **Google Pixel 7** (Tensor G2 · 8 GB) | **CPU** (8 threads) | `38.18 ms` (`17.8 GF`) | DiT `265.48s` · **`445.26s`（7m 25s）** | DiT `539.26s` · **`875.82s`（14m 36s）** |
-| **Galaxy A22 5G** (MT6833 · **4 GB RAM**) | **CPU** (8 threads) | `50.27 ms` (`13.5 GF`) | DiT `336.64s` · **`631.13s`（10m 31s）** | DiT `852.59s` · **`1387.24s`（23m 07s）** |
-| **Galaxy A22 5G** (MT6833 · **4 GB RAM**) | **OpenCL** (Mali-G57 MC2) | `53.52 ms` (`12.7 GF`) | DiT `407.97s` · **`705.16s`（11m 45s）** | DiT `991.28s` · **`1539.04s`（25m 39s）** |
+| **QCS8550** (SD 8 Gen 2 · 16 GB) | **OpenCL** (Adreno 740) | DiT `42.59s` · VAE `18.20s` · **`66.85s`（1m 07s）** | — | **`1.77×`**（`118.3s → 66.9s`） |
+| **QCS8550** (SD 8 Gen 2 · 16 GB) | **Hybrid AUTO** (QNN NPU + OpenCL) | DiT `54.83s` · VAE `18.09s` · **`75.85s`（1m 16s）** | DiT `93.75s` · **`133.62s`（2m 14s）** | **`1.71×`**（`227.9s → 133.6s`） |
+| **QCS8550** (SD 8 Gen 2 · 16 GB) | **QNN HTP NPU** (Hexagon V73) | DiT `56.83s` · VAE `18.47s` · **`78.19s`（1m 18s）** | — | **`1.68×`**（`131.1s → 78.2s`） |
+| **Google Pixel 7** (Tensor G2 · 8 GB) | **Hybrid AUTO** (Mali-G710 + CPU) | DiT `105.59s` · VAE `43.70s` · **`155.97s`（2m 36s）** | DiT `278.92s` · **`367.06s`（6m 07s）** | **`1.97×`**（`306.5s → 156.0s`） |
+| **Galaxy A22 5G** (MT6833 · **4 GB RAM**) | **Hybrid AUTO** (Mali-G57 + CPU) | DiT `218.89s` · VAE `86.66s` · **`315.48s`（5m 15s）** | *（`1024×1024` 全程 0 OOM）* | **`2.00×–2.24×`**（`631s/705s → 315.5s`） |
 
-*（在 4 GB RAM 的 Galaxy A22 5G 上，App 內建 `512×512` `W8A16` 生圖僅需 **`159.43s`**、峰值記憶體 `Peak PSS` 僅 **`527.5 MB`** — [柴犬實測圖](docs/gallery/12_mtk_4gb_shiba_512.png)、[MTK Benchmark 截圖](docs/screenshots/08_mtk_a22_benchmark.png)。）*
+*（QCS8550 基準 `GEMM 256×1152×1152`：Vulkan `333.5 GF`、OpenCL `225.6 GF`、QNN NPU `128.9 GF`、CPU `31.5 GF`。4 GB RAM 的 Galaxy A22 5G 在 `512×512` `W8A16` 模式下峰值記憶體 `Peak PSS` 僅 **`527.5 MB`** — [柴犬實測圖](docs/gallery/12_mtk_4gb_shiba_512.png)、[MTK Benchmark 截圖](docs/screenshots/08_mtk_a22_benchmark.png)。）*
 
-| `1024×1024` 藍線貓耳原圖 | QCS8550（`1024×1024` T2I · `118.3s`） | Pixel 7（`1024×1024` 修圖 · `637.9s`） | 4 GB MTK（`1024×1024` 修圖 · `0 OOM`） |
+| `1024×1024` 藍線貓耳原圖 | QCS8550（`1024×1024` T2I · `66.9s`） | Pixel 7（`1024×1024` 修圖 · `367.1s`） | 4 GB MTK（`1024×1024` T2I · `315.5s`） |
 | :---: | :---: | :---: | :---: |
 | ![藍線貓耳輸入](docs/gallery/bench_catears_input_1024.png) | ![QCS8550 T2I 1024](docs/gallery/bench3/qcs8550_t2i_1024_npu.png) | ![Pixel 7 貓耳 1024](docs/gallery/bench3/pixel7_catears_1024_opencl.png) | ![MTK 4GB 貓耳 1024](docs/gallery/bench3/mtk4gb_catears_1024_opencl.png) |
 

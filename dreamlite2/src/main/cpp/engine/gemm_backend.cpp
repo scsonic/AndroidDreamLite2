@@ -1,5 +1,6 @@
 #include "gemm_backend.h"
 #include "dl2_math.h"
+#include "dl2_thread_pool.h"
 #include "vk_shaders_spv.h"
 
 #include <QNN/QnnInterface.h>
@@ -27,7 +28,7 @@ namespace dl2 {
 namespace {
 
 constexpr int kHmxTileM = 256;
-constexpr int kHmxTileN = 512;
+constexpr int kHmxTileN = 1024;
 
 std::string getSysProp(const char* key) {
 #if defined(__ANDROID__)
@@ -248,6 +249,151 @@ __kernel void gemm_q8_kernel(
         if (n0 + 3 < N) Y[yb + 3] = acc3.w;
     }
 }
+
+// GPU NCHW Conv2d (3x3 / 1x1, stride 1 or 2) with 4x horizontal register tiling + strip chunking
+// Safe against Adreno KGSL watchdog & 4x fewer weight loads per output pixel.
+__kernel void conv2d_nchw_kernel(
+    __global const float* restrict X,
+    __global const float* restrict W,
+    __global const float* restrict B,
+    __global float* restrict Y,
+    const int Cin, const int H, const int W_in,
+    const int Cout, const int Hout, const int Wout,
+    const int K, const int stride, const int pad, const int has_bias, const int y_off)
+{
+    const int ox0 = get_global_id(0) << 2;
+    const int oy  = get_global_id(1) + y_off;
+    const int co  = get_global_id(2);
+    if (ox0 >= Wout || oy >= Hout || co >= Cout) return;
+
+    float4 acc = (float4)(has_bias ? B[co] : 0.0f);
+    const int iy0 = oy * stride - pad;
+    const int hw_in = H * W_in;
+    const int kk = K * K;
+    __global const float* w_co = W + (size_t)co * Cin * kk;
+
+    if (K == 1 && stride == 1 && pad == 0) {
+        const int row_base = oy * W_in;
+        const int x0 = ox0;
+        const int x1 = min(ox0 + 1, W_in - 1);
+        const int x2 = min(ox0 + 2, W_in - 1);
+        const int x3 = min(ox0 + 3, W_in - 1);
+        for (int ci = 0; ci < Cin; ++ci) {
+            __global const float* xr = X + (size_t)ci * hw_in + row_base;
+            float wv = w_co[ci];
+            acc = fma((float4)(xr[x0], xr[x1], xr[x2], xr[x3]), (float4)(wv), acc);
+        }
+    } else if (K == 3 && stride == 1 && pad == 1) {
+        for (int ci = 0; ci < Cin; ++ci) {
+            __global const float* x_ci = X + (size_t)ci * hw_in;
+            __global const float* w_ci = w_co + (size_t)ci * 9;
+            for (int ky = 0; ky < 3; ++ky) {
+                int iy = iy0 + ky;
+                if (iy >= 0 && iy < H) {
+                    __global const float* xr = x_ci + (size_t)iy * W_in;
+                    float w0 = w_ci[ky * 3 + 0];
+                    float w1 = w_ci[ky * 3 + 1];
+                    float w2 = w_ci[ky * 3 + 2];
+                    int ix = ox0 - 1;
+                    float p0 = (ix >= 0 && ix < W_in) ? xr[ix] : 0.0f;
+                    float p1 = (ix + 1 >= 0 && ix + 1 < W_in) ? xr[ix + 1] : 0.0f;
+                    float p2 = (ix + 2 >= 0 && ix + 2 < W_in) ? xr[ix + 2] : 0.0f;
+                    float p3 = (ix + 3 >= 0 && ix + 3 < W_in) ? xr[ix + 3] : 0.0f;
+                    float p4 = (ix + 4 >= 0 && ix + 4 < W_in) ? xr[ix + 4] : 0.0f;
+                    float p5 = (ix + 5 >= 0 && ix + 5 < W_in) ? xr[ix + 5] : 0.0f;
+                    acc = fma((float4)(p0, p1, p2, p3), (float4)(w0), acc);
+                    acc = fma((float4)(p1, p2, p3, p4), (float4)(w1), acc);
+                    acc = fma((float4)(p2, p3, p4, p5), (float4)(w2), acc);
+                }
+            }
+        }
+    } else {
+        for (int ci = 0; ci < Cin; ++ci) {
+            __global const float* x_ci = X + (size_t)ci * hw_in;
+            __global const float* w_ci = w_co + (size_t)ci * kk;
+            for (int ky = 0; ky < K; ++ky) {
+                int iy = iy0 + ky;
+                if (iy >= 0 && iy < H) {
+                    __global const float* xr = x_ci + (size_t)iy * W_in;
+                    for (int kx = 0; kx < K; ++kx) {
+                        float wv = w_ci[ky * K + kx];
+                        int ix0 = ox0 * stride - pad + kx;
+                        int ix1 = (ox0 + 1) * stride - pad + kx;
+                        int ix2 = (ox0 + 2) * stride - pad + kx;
+                        int ix3 = (ox0 + 3) * stride - pad + kx;
+                        float4 xv = (float4)(
+                            (ix0 >= 0 && ix0 < W_in) ? xr[ix0] : 0.0f,
+                            (ix1 >= 0 && ix1 < W_in) ? xr[ix1] : 0.0f,
+                            (ix2 >= 0 && ix2 < W_in) ? xr[ix2] : 0.0f,
+                            (ix3 >= 0 && ix3 < W_in) ? xr[ix3] : 0.0f);
+                        acc = fma(xv, (float4)(wv), acc);
+                    }
+                }
+            }
+        }
+    }
+    size_t ybase = ((size_t)co * Hout + oy) * Wout + ox0;
+    Y[ybase] = acc.x;
+    if (ox0 + 1 < Wout) Y[ybase + 1] = acc.y;
+    if (ox0 + 2 < Wout) Y[ybase + 2] = acc.z;
+    if (ox0 + 3 < Wout) Y[ybase + 3] = acc.w;
+}
+
+// Zero-spill register-only Online-Softmax FlashAttention-2 for D=32 (8x float4, zero private mem spill!)
+__kernel void flash_attn_kernel(
+    __global const float4* restrict Q4,
+    __global const float4* restrict K4,
+    __global const float4* restrict V4,
+    __global float4* restrict Out4,
+    const int L_q, const int L_kv, const int H, const int D, const float scale)
+{
+    const int q = get_global_id(0);
+    const int h = get_global_id(1);
+    if (q >= L_q || h >= H) return;
+
+    const int hd4 = H * 8;
+    const size_t q_off = (size_t)q * hd4 + (size_t)h * 8;
+    float4 q0 = Q4[q_off + 0], q1 = Q4[q_off + 1], q2 = Q4[q_off + 2], q3 = Q4[q_off + 3];
+    float4 q4 = Q4[q_off + 4], q5 = Q4[q_off + 5], q6 = Q4[q_off + 6], q7 = Q4[q_off + 7];
+
+    float4 o0 = (float4)(0.0f), o1 = (float4)(0.0f), o2 = (float4)(0.0f), o3 = (float4)(0.0f);
+    float4 o4 = (float4)(0.0f), o5 = (float4)(0.0f), o6 = (float4)(0.0f), o7 = (float4)(0.0f);
+
+    float m_i = -1e30f;
+    float l_i = 0.0f;
+    size_t kv_off = (size_t)h * 8;
+
+    for (int j = 0; j < L_kv; ++j, kv_off += (size_t)hd4) {
+        float d_val = dot(q0, K4[kv_off + 0]) + dot(q1, K4[kv_off + 1])
+                    + dot(q2, K4[kv_off + 2]) + dot(q3, K4[kv_off + 3])
+                    + dot(q4, K4[kv_off + 4]) + dot(q5, K4[kv_off + 5])
+                    + dot(q6, K4[kv_off + 6]) + dot(q7, K4[kv_off + 7]);
+        d_val *= scale;
+
+        float m_new = fmax(m_i, d_val);
+        float alpha = exp(m_i - m_new);
+        float p = exp(d_val - m_new);
+        l_i = l_i * alpha + p;
+        m_i = m_new;
+
+        float4 va = (float4)(alpha);
+        float4 vp = (float4)(p);
+        o0 = fma(vp, V4[kv_off + 0], o0 * va);
+        o1 = fma(vp, V4[kv_off + 1], o1 * va);
+        o2 = fma(vp, V4[kv_off + 2], o2 * va);
+        o3 = fma(vp, V4[kv_off + 3], o3 * va);
+        o4 = fma(vp, V4[kv_off + 4], o4 * va);
+        o5 = fma(vp, V4[kv_off + 5], o5 * va);
+        o6 = fma(vp, V4[kv_off + 6], o6 * va);
+        o7 = fma(vp, V4[kv_off + 7], o7 * va);
+    }
+
+    float4 inv_l = (float4)((l_i > 1e-12f) ? (1.0f / l_i) : 0.0f);
+    Out4[q_off + 0] = o0 * inv_l; Out4[q_off + 1] = o1 * inv_l;
+    Out4[q_off + 2] = o2 * inv_l; Out4[q_off + 3] = o3 * inv_l;
+    Out4[q_off + 4] = o4 * inv_l; Out4[q_off + 5] = o5 * inv_l;
+    Out4[q_off + 6] = o6 * inv_l; Out4[q_off + 7] = o7 * inv_l;
+}
 )CL";
 
 }  // namespace
@@ -338,14 +484,27 @@ bool GemmBackend::init(ComputeBackend requested, const std::string& qnnLibDir, i
     num_threads_ = (numThreads > 0) ? numThreads : std::min(hw_threads, 8);
 
     if (requested == ComputeBackend::AUTO) {
-        if (initQnnHtp(qnnLibDir, verbose)) {
+        bool has_npu = initQnnHtp(qnnLibDir, verbose);
+        bool has_cl  = initOpenCL(verbose);
+        if (has_npu && has_cl) {
             active_ = ComputeBackend::QNN_NPU;
+            hybrid_enabled_ = true;
+            hybrid_primary_ratio_ = 0.60f; // 60% OpenCL Adreno + 40% QNN HTP NPU concurrently!
+            active_name_ = "Hybrid (QNN NPU + OpenCL GPU + CPU)";
+            return true;
+        }
+        if (has_npu) {
+            active_ = ComputeBackend::QNN_NPU;
+            hybrid_enabled_ = true;
+            hybrid_primary_ratio_ = 0.80f;
             active_name_ = "Qualcomm QNN HTP (NPU)";
             return true;
         }
-        if (initOpenCL(verbose)) {
+        if (has_cl) {
             active_ = ComputeBackend::OPENCL;
-            active_name_ = "OpenCL (" + cl_.device_name + ")";
+            hybrid_enabled_ = true;
+            hybrid_primary_ratio_ = 0.65f; // 65% OpenCL GPU + 35% CPU concurrently!
+            active_name_ = "Hybrid (OpenCL " + cl_.device_name + " + CPU)";
             return true;
         }
         if (initVulkan(verbose)) {
@@ -360,6 +519,8 @@ bool GemmBackend::init(ComputeBackend requested, const std::string& qnnLibDir, i
 
     if (requested == ComputeBackend::QNN_NPU) {
         if (initQnnHtp(qnnLibDir, verbose)) {
+            // Also init OpenCL helper for GPU TAEF2 VAE & FlashAttention-2!
+            initOpenCL(false);
             active_ = ComputeBackend::QNN_NPU;
             active_name_ = "Qualcomm QNN HTP (NPU)";
             return true;
@@ -375,6 +536,7 @@ bool GemmBackend::init(ComputeBackend requested, const std::string& qnnLibDir, i
         }
     } else if (requested == ComputeBackend::VULKAN) {
         if (initVulkan(verbose)) {
+            initOpenCL(false); // Helper for GPU TAEF2 VAE & FlashAttention-2 if available
             active_ = ComputeBackend::VULKAN;
             active_name_ = "Vulkan (" + vk_.device_name + ")";
             return true;
@@ -391,10 +553,14 @@ void GemmBackend::destroy() {
         if (cl_buf_[i]) { cl_.api.clReleaseMemObject(cl_buf_[i]); cl_buf_[i] = nullptr; }
         cl_buf_sz_[i] = 0;
     }
-    if (cl_k_fp16_) { cl_.api.clReleaseKernel(cl_k_fp16_); cl_k_fp16_ = nullptr; }
-    if (cl_k_q8_)   { cl_.api.clReleaseKernel(cl_k_q8_);   cl_k_q8_ = nullptr; }
-    if (cl_prog_)   { cl_.api.clReleaseProgram(cl_prog_);  cl_prog_ = nullptr; }
+    if (cl_k_fp16_)       { cl_.api.clReleaseKernel(cl_k_fp16_);       cl_k_fp16_ = nullptr; }
+    if (cl_k_q8_)         { cl_.api.clReleaseKernel(cl_k_q8_);         cl_k_q8_ = nullptr; }
+    if (cl_k_conv2d_)     { cl_.api.clReleaseKernel(cl_k_conv2d_);     cl_k_conv2d_ = nullptr; }
+    if (cl_k_flash_attn_) { cl_.api.clReleaseKernel(cl_k_flash_attn_); cl_k_flash_attn_ = nullptr; }
+    if (cl_prog_)         { cl_.api.clReleaseProgram(cl_prog_);        cl_prog_ = nullptr; }
     cl_.destroy();
+    cl_ready_ = false;
+    hybrid_enabled_ = false;
 
     for (int i = 0; i < 4; ++i) vk_.destroyBuffer(vk_buf_[i]);
     vk_.destroyPipe(vk_p_fp16_);
@@ -433,12 +599,20 @@ bool GemmBackend::initOpenCL(bool verbose) {
         cl_.destroy();
         return false;
     }
-    cl_k_fp16_ = cl_.api.clCreateKernel(cl_prog_, "gemm_fp16_kernel", &err);
-    cl_k_q8_   = cl_.api.clCreateKernel(cl_prog_, "gemm_q8_kernel", &err);
+    cl_k_fp16_       = cl_.api.clCreateKernel(cl_prog_, "gemm_fp16_kernel", &err);
+    cl_k_q8_         = cl_.api.clCreateKernel(cl_prog_, "gemm_q8_kernel", &err);
+    cl_k_conv2d_     = cl_.api.clCreateKernel(cl_prog_, "conv2d_nchw_kernel", &err);
+    cl_k_flash_attn_ = cl_.api.clCreateKernel(cl_prog_, "flash_attn_kernel", &err);
     if (!cl_k_fp16_ || !cl_k_q8_) {
-        destroy();
+        if (cl_k_fp16_)       { cl_.api.clReleaseKernel(cl_k_fp16_);       cl_k_fp16_ = nullptr; }
+        if (cl_k_q8_)         { cl_.api.clReleaseKernel(cl_k_q8_);         cl_k_q8_ = nullptr; }
+        if (cl_k_conv2d_)     { cl_.api.clReleaseKernel(cl_k_conv2d_);     cl_k_conv2d_ = nullptr; }
+        if (cl_k_flash_attn_) { cl_.api.clReleaseKernel(cl_k_flash_attn_); cl_k_flash_attn_ = nullptr; }
+        cl_.api.clReleaseProgram(cl_prog_); cl_prog_ = nullptr;
+        cl_.destroy();
         return false;
     }
+    cl_ready_ = true;
     return true;
 }
 
@@ -542,7 +716,7 @@ bool GemmBackend::initQnnHtp(const std::string& qnnLibDir, bool verbose) {
 }
 
 void GemmBackend::linearFp16Cpu(const float* X, const uint16_t* W_fp16, const float* bias,
-                                float* Y, int M, int N, int K) const {
+                                float* Y, int M, int N, int K, int maxThreads) const {
     auto worker = [&](int n_start, int n_end) {
         for (int m = 0; m < M; ++m) {
             const float* xp = X + (size_t)m * K;
@@ -573,23 +747,17 @@ void GemmBackend::linearFp16Cpu(const float* X, const uint16_t* W_fp16, const fl
         }
     };
 
-    int nt = std::min(num_threads_, std::max(1, N / 32));
+    int cap = (maxThreads > 0) ? maxThreads : num_threads_;
+    int nt = std::min(cap, std::max(1, N / 32));
     if (nt <= 1 || (int64_t)M * N * K < 131072) {
         worker(0, N);
         return;
     }
-    std::vector<std::thread> pool;
-    int chunk = (N + nt - 1) / nt;
-    for (int t = 1; t < nt; ++t) {
-        int s = t * chunk, e = std::min(N, s + chunk);
-        if (s < e) pool.emplace_back(worker, s, e);
-    }
-    worker(0, std::min(N, chunk));
-    for (auto& th : pool) th.join();
+    Dl2ThreadPool::global().parallelFor(N, worker, nt);
 }
 
 void GemmBackend::linearQ8Cpu(const float* X, const int8_t* Wq, const uint16_t* Ws_fp16,
-                              float* Y, int M, int N, int K) const {
+                              float* Y, int M, int N, int K, int maxThreads) const {
     const int nblocks = K / 32;
     auto worker = [&](int n_start, int n_end) {
         for (int m = 0; m < M; ++m) {
@@ -626,19 +794,13 @@ void GemmBackend::linearQ8Cpu(const float* X, const int8_t* Wq, const uint16_t* 
         }
     };
 
-    int nt = std::min(num_threads_, std::max(1, N / 32));
+    int cap = (maxThreads > 0) ? maxThreads : num_threads_;
+    int nt = std::min(cap, std::max(1, N / 32));
     if (nt <= 1 || (int64_t)M * N * K < 131072) {
         worker(0, N);
         return;
     }
-    std::vector<std::thread> pool;
-    int chunk = (N + nt - 1) / nt;
-    for (int t = 1; t < nt; ++t) {
-        int s = t * chunk, e = std::min(N, s + chunk);
-        if (s < e) pool.emplace_back(worker, s, e);
-    }
-    worker(0, std::min(N, chunk));
-    for (auto& th : pool) th.join();
+    Dl2ThreadPool::global().parallelFor(N, worker, nt);
 }
 
 bool GemmBackend::ensureClBuf(int idx, size_t bytes, cl_mem_flags flags) {
@@ -666,7 +828,15 @@ bool GemmBackend::linearFp16OpenCL(const float* X, const uint16_t* W_fp16, const
     if (!cl_k_fp16_) return false;
     const size_t x_cnt = (size_t)M * K;
     x_fp16_scratch_.resize(x_cnt);
-    for (size_t i = 0; i < x_cnt; ++i) x_fp16_scratch_[i] = fp32ToFp16(X[i]);
+    size_t xi = 0;
+#if defined(DL2_HAS_NEON_FP16)
+    for (; xi + 7 < x_cnt; xi += 8) {
+        float16x4_t h0 = vcvt_f16_f32(vld1q_f32(X + xi));
+        float16x4_t h1 = vcvt_f16_f32(vld1q_f32(X + xi + 4));
+        vst1q_f16(reinterpret_cast<__fp16*>(x_fp16_scratch_.data() + xi), vcombine_f16(h0, h1));
+    }
+#endif
+    for (; xi < x_cnt; ++xi) x_fp16_scratch_[xi] = fp32ToFp16(X[xi]);
 
     const size_t szX = x_cnt * 2;
     const size_t szW = (size_t)N * K * 2;
@@ -838,7 +1008,15 @@ bool GemmBackend::linearFp16Qnn(const float* X, const uint16_t* W_fp16, const fl
             for (int r = 0; r < cur_m; ++r) {
                 const float* src = X + (size_t)(m0 + r) * K;
                 uint16_t* dst = x_tile.data() + (size_t)r * K;
-                for (int k = 0; k < K; ++k) dst[k] = fp32ToFp16(src[k]);
+                int k = 0;
+#if defined(DL2_HAS_NEON_FP16)
+                for (; k + 7 < K; k += 8) {
+                    float16x4_t h0 = vcvt_f16_f32(vld1q_f32(src + k));
+                    float16x4_t h1 = vcvt_f16_f32(vld1q_f32(src + k + 4));
+                    vst1q_f16(reinterpret_cast<__fp16*>(dst + k), vcombine_f16(h0, h1));
+                }
+#endif
+                for (; k < K; ++k) dst[k] = fp32ToFp16(src[k]);
             }
             if (cur_m < kHmxTileM) {
                 std::memset(x_tile.data() + (size_t)cur_m * K, 0, (size_t)(kHmxTileM - cur_m) * K * 2);
@@ -871,10 +1049,27 @@ bool GemmBackend::linearFp16Qnn(const float* X, const uint16_t* W_fp16, const fl
             for (int r = 0; r < cur_m; ++r) {
                 float* yp = Y + (size_t)(m0 + r) * N + n0;
                 const uint16_t* yt = y_tile.data() + (size_t)r * kHmxTileN;
+                int c = 0;
+#if defined(DL2_HAS_NEON_FP16)
                 if (bias) {
-                    for (int c = 0; c < cur_n; ++c) yp[c] = fp16ToFp32(yt[c]) + bias[n0 + c];
+                    const float* bp = bias + n0;
+                    for (; c + 7 < cur_n; c += 8) {
+                        float16x8_t vh = vld1q_f16(reinterpret_cast<const __fp16*>(yt + c));
+                        vst1q_f32(yp + c,     vaddq_f32(vcvt_f32_f16(vget_low_f16(vh)),  vld1q_f32(bp + c)));
+                        vst1q_f32(yp + c + 4, vaddq_f32(vcvt_f32_f16(vget_high_f16(vh)), vld1q_f32(bp + c + 4)));
+                    }
                 } else {
-                    for (int c = 0; c < cur_n; ++c) yp[c] = fp16ToFp32(yt[c]);
+                    for (; c + 7 < cur_n; c += 8) {
+                        float16x8_t vh = vld1q_f16(reinterpret_cast<const __fp16*>(yt + c));
+                        vst1q_f32(yp + c,     vcvt_f32_f16(vget_low_f16(vh)));
+                        vst1q_f32(yp + c + 4, vcvt_f32_f16(vget_high_f16(vh)));
+                    }
+                }
+#endif
+                if (bias) {
+                    for (; c < cur_n; ++c) yp[c] = fp16ToFp32(yt[c]) + bias[n0 + c];
+                } else {
+                    for (; c < cur_n; ++c) yp[c] = fp16ToFp32(yt[c]);
                 }
             }
         }
@@ -882,8 +1077,303 @@ bool GemmBackend::linearFp16Qnn(const float* X, const uint16_t* W_fp16, const fl
     return true;
 }
 
+bool GemmBackend::conv2dGpu(const float* X, int Cin, int H, int W_in,
+                            const float* W, const float* bias,
+                            int Cout, int K, int stride, int pad,
+                            float* Y, int Hout, int Wout) {
+    if (!cl_ready_ || !cl_k_fp16_) return false;
+    if ((int64_t)Cout * Hout * Wout < 16384) return false;
+
+    const int KK = K * K;
+    const int K_raw = Cin * KK;
+    const int K_pad = (K_raw + 3) & ~3; // multiple of 4 for half4 GEMM
+
+    // Convert Conv2d weights [Cout, K_raw] -> fp16 [Cout, K_pad] once per layer
+    std::vector<uint16_t> w_fp16((size_t)Cout * K_pad, 0);
+    for (int co = 0; co < Cout; ++co) {
+        const float* src = W + (size_t)co * K_raw;
+        uint16_t* dst = w_fp16.data() + (size_t)co * K_pad;
+        int k = 0;
+#if defined(DL2_HAS_NEON_FP16)
+        for (; k + 7 < K_raw; k += 8) {
+            float16x4_t h0 = vcvt_f16_f32(vld1q_f32(src + k));
+            float16x4_t h1 = vcvt_f16_f32(vld1q_f32(src + k + 4));
+            vst1q_f16(reinterpret_cast<__fp16*>(dst + k), vcombine_f16(h0, h1));
+        }
+#endif
+        for (; k < K_raw; ++k) dst[k] = fp32ToFp16(src[k]);
+    }
+
+    // Cap im2col strip buffer at <= 24 MiB (safe on 4GB RAM phones & prevents GPU watchdog)
+    const size_t bytes_per_row = (size_t)Wout * K_pad * 2;
+    int strip_h = std::max(1, std::min(Hout, (int)((24u * 1024u * 1024u) / std::max<size_t>(1, bytes_per_row))));
+    const size_t max_M = (size_t)strip_h * Wout;
+    const size_t szX_max = max_M * K_pad * 2;
+    const size_t szW = (size_t)Cout * K_pad * 2;
+    const size_t szB = bias ? (size_t)Cout * 4 : 4;
+    const size_t szY_max = max_M * Cout * 4;
+
+    if (!ensureClBuf(0, szX_max, CL_MEM_READ_ONLY) ||
+        !ensureClBuf(1, szW, CL_MEM_READ_ONLY) ||
+        !ensureClBuf(2, szB, CL_MEM_READ_ONLY) ||
+        !ensureClBuf(3, szY_max, CL_MEM_WRITE_ONLY)) {
+        return false;
+    }
+
+    float dummy = 0.0f;
+    cl_int err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[1], CL_FALSE, 0, szW, w_fp16.data(), 0, nullptr, nullptr);
+    if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[2], CL_FALSE, 0, szB, bias ? bias : &dummy, 0, nullptr, nullptr);
+    if (err != CL_SUCCESS) return false;
+
+    int has_b = bias ? 1 : 0;
+    cl_.api.clSetKernelArg(cl_k_fp16_, 0, sizeof(cl_mem), &cl_buf_[0]);
+    cl_.api.clSetKernelArg(cl_k_fp16_, 1, sizeof(cl_mem), &cl_buf_[1]);
+    cl_.api.clSetKernelArg(cl_k_fp16_, 2, sizeof(cl_mem), &cl_buf_[2]);
+    cl_.api.clSetKernelArg(cl_k_fp16_, 3, sizeof(cl_mem), &cl_buf_[3]);
+    cl_.api.clSetKernelArg(cl_k_fp16_, 5, sizeof(int), &Cout);
+    cl_.api.clSetKernelArg(cl_k_fp16_, 6, sizeof(int), &K_pad);
+    cl_.api.clSetKernelArg(cl_k_fp16_, 7, sizeof(int), &has_b);
+
+    x_fp16_scratch_.resize(max_M * K_pad);
+    std::vector<float> y_nhwc(max_M * Cout);
+    const size_t hw_in = (size_t)H * W_in;
+    const size_t hw_out = (size_t)Hout * Wout;
+
+    for (int y0 = 0; y0 < Hout; y0 += strip_h) {
+        const int cur_h = std::min(strip_h, Hout - y0);
+        const int M = cur_h * Wout;
+
+        // Parallel im2col -> fp16 via persistent ThreadPool
+        Dl2ThreadPool::global().parallelFor(cur_h, [&](int r0, int r1) {
+            for (int r = r0; r < r1; ++r) {
+                const int oy = y0 + r;
+                const int iy0 = oy * stride - pad;
+                for (int ox = 0; ox < Wout; ++ox) {
+                    uint16_t* dst = x_fp16_scratch_.data() + (size_t)(r * Wout + ox) * K_pad;
+                    if (K == 1 && stride == 1 && pad == 0) {
+                        const size_t pos = (size_t)oy * W_in + ox;
+                        for (int ci = 0; ci < Cin; ++ci) {
+                            dst[ci] = fp32ToFp16(X[(size_t)ci * hw_in + pos]);
+                        }
+                    } else {
+                        const int ix0 = ox * stride - pad;
+                        int col = 0;
+                        for (int ci = 0; ci < Cin; ++ci) {
+                            const float* x_ci = X + (size_t)ci * hw_in;
+                            for (int ky = 0; ky < K; ++ky) {
+                                int iy = iy0 + ky;
+                                if (iy >= 0 && iy < H) {
+                                    const float* xr = x_ci + (size_t)iy * W_in;
+                                    for (int kx = 0; kx < K; ++kx) {
+                                        int ix = ix0 + kx;
+                                        dst[col++] = (ix >= 0 && ix < W_in) ? fp32ToFp16(xr[ix]) : 0u;
+                                    }
+                                } else {
+                                    for (int kx = 0; kx < K; ++kx) dst[col++] = 0u;
+                                }
+                            }
+                        }
+                    }
+                    for (int k = K_raw; k < K_pad; ++k) dst[k] = 0u;
+                }
+            }
+        });
+
+        const size_t szX = (size_t)M * K_pad * 2;
+        const size_t szY = (size_t)M * Cout * 4;
+        err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[0], CL_FALSE, 0, szX, x_fp16_scratch_.data(), 0, nullptr, nullptr);
+        if (err != CL_SUCCESS) return false;
+
+        cl_.api.clSetKernelArg(cl_k_fp16_, 4, sizeof(int), &M);
+        size_t gsz[2] = {(size_t)((((Cout + 3) / 4 + 15) / 16) * 16), (size_t)((((M + 3) / 4 + 3) / 4) * 4)};
+        size_t lsz[2] = {16, 4};
+        err = cl_.api.clEnqueueNDRangeKernel(cl_.queue, cl_k_fp16_, 2, nullptr, gsz, lsz, 0, nullptr, nullptr);
+        if (err == CL_SUCCESS) {
+            err = cl_.api.clEnqueueReadBuffer(cl_.queue, cl_buf_[3], CL_TRUE, 0, szY, y_nhwc.data(), 0, nullptr, nullptr);
+        }
+        if (err != CL_SUCCESS) return false;
+
+        // Parallel NHWC -> NCHW scatter
+        Dl2ThreadPool::global().parallelFor(Cout, [&](int c0, int c1) {
+            for (int co = c0; co < c1; ++co) {
+                float* y_co = Y + (size_t)co * hw_out + (size_t)y0 * Wout;
+                for (int m = 0; m < M; ++m) {
+                    y_co[m] = y_nhwc[(size_t)m * Cout + co];
+                }
+            }
+        });
+    }
+    return true;
+}
+
+bool GemmBackend::flashAttentionGpu(const float* Q, const float* K, const float* V, float* Out,
+                                    int L_q, int L_kv, int H, int D, float scale) {
+    if (!cl_ready_ || !cl_k_flash_attn_ || D != 32 || L_q < 32) return false;
+    const size_t szQ = (size_t)L_q * H * D * sizeof(float);
+    const size_t szKV = (size_t)L_kv * H * D * sizeof(float);
+    if (!ensureClBuf(0, szQ, CL_MEM_READ_ONLY) ||
+        !ensureClBuf(1, szKV, CL_MEM_READ_ONLY) ||
+        !ensureClBuf(2, szKV, CL_MEM_READ_ONLY) ||
+        !ensureClBuf(3, szQ, CL_MEM_WRITE_ONLY)) {
+        return false;
+    }
+
+    cl_int err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[0], CL_FALSE, 0, szQ, Q, 0, nullptr, nullptr);
+    if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[1], CL_FALSE, 0, szKV, K, 0, nullptr, nullptr);
+    if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[2], CL_FALSE, 0, szKV, V, 0, nullptr, nullptr);
+    if (err != CL_SUCCESS) return false;
+
+    cl_.api.clSetKernelArg(cl_k_flash_attn_, 0, sizeof(cl_mem), &cl_buf_[0]);
+    cl_.api.clSetKernelArg(cl_k_flash_attn_, 1, sizeof(cl_mem), &cl_buf_[1]);
+    cl_.api.clSetKernelArg(cl_k_flash_attn_, 2, sizeof(cl_mem), &cl_buf_[2]);
+    cl_.api.clSetKernelArg(cl_k_flash_attn_, 3, sizeof(cl_mem), &cl_buf_[3]);
+    cl_.api.clSetKernelArg(cl_k_flash_attn_, 4, sizeof(int), &L_q);
+    cl_.api.clSetKernelArg(cl_k_flash_attn_, 5, sizeof(int), &L_kv);
+    cl_.api.clSetKernelArg(cl_k_flash_attn_, 6, sizeof(int), &H);
+    cl_.api.clSetKernelArg(cl_k_flash_attn_, 7, sizeof(int), &D);
+    cl_.api.clSetKernelArg(cl_k_flash_attn_, 8, sizeof(float), &scale);
+
+    size_t lsz[2] = {16, 4};
+    size_t gsz[2] = {(size_t)(((L_q + 15) / 16) * 16), (size_t)(((H + 3) / 4) * 4)};
+    err = cl_.api.clEnqueueNDRangeKernel(cl_.queue, cl_k_flash_attn_, 2, nullptr, gsz, lsz, 0, nullptr, nullptr);
+    if (err == CL_SUCCESS) {
+        err = cl_.api.clEnqueueReadBuffer(cl_.queue, cl_buf_[3], CL_TRUE, 0, szQ, Out, 0, nullptr, nullptr);
+    }
+    return err == CL_SUCCESS;
+}
+
 void GemmBackend::linearFp16(const float* X, const uint16_t* W_fp16, const float* bias,
                              float* Y, int M, int N, int K) {
+    // Dynamic Heterogeneous Multi-Engine GEMM (AUTO mode):
+    //   Qualcomm SoC: Concurrent QNN HTP NPU (rows [0..m1)) + OpenCL GPU (rows [m1..M))
+    //   Non-Qualcomm: Concurrent OpenCL GPU (rows [0..m1)) + NEON CPU (rows [m1..M))
+    if (hybrid_enabled_ && M >= 256 && cl_ready_ && cl_k_fp16_) {
+        bool qnn_supports_k = false;
+        if (qnn_ready_) {
+            for (const auto& s : qnn_graphs_) {
+                if (s.K == K) { qnn_supports_k = true; break; }
+            }
+        }
+        if (qnn_supports_k && M >= 1024) {
+            // Align NPU slice to kHmxTileM (512) so zero padding is wasted
+            int m1 = std::max(kHmxTileM, std::min(M - 256, ((int)(M * hybrid_primary_ratio_) / kHmxTileM) * kHmxTileM));
+            int m2 = M - m1;
+            if (m1 > 0 && m2 > 0) {
+                // Enqueue OpenCL GPU asynchronously for [m1..M)
+                const size_t x2_cnt = (size_t)m2 * K;
+                x_fp16_scratch_.resize(x2_cnt);
+                const float* X2 = X + (size_t)m1 * K;
+                size_t xi = 0;
+#if defined(DL2_HAS_NEON_FP16)
+                for (; xi + 7 < x2_cnt; xi += 8) {
+                    float16x4_t h0 = vcvt_f16_f32(vld1q_f32(X2 + xi));
+                    float16x4_t h1 = vcvt_f16_f32(vld1q_f32(X2 + xi + 4));
+                    vst1q_f16(reinterpret_cast<__fp16*>(x_fp16_scratch_.data() + xi), vcombine_f16(h0, h1));
+                }
+#endif
+                for (; xi < x2_cnt; ++xi) x_fp16_scratch_[xi] = fp32ToFp16(X2[xi]);
+
+                const size_t szX = x2_cnt * 2;
+                const size_t szW = (size_t)N * K * 2;
+                const size_t szB = bias ? (size_t)N * 4 : 4;
+                const size_t szY = (size_t)m2 * N * 4;
+                if (ensureClBuf(0, szX, CL_MEM_READ_ONLY) &&
+                    ensureClBuf(1, szW, CL_MEM_READ_ONLY) &&
+                    ensureClBuf(2, szB, CL_MEM_READ_ONLY) &&
+                    ensureClBuf(3, szY, CL_MEM_WRITE_ONLY)) {
+                    float dummy = 0.0f;
+                    cl_int err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[0], CL_FALSE, 0, szX, x_fp16_scratch_.data(), 0, nullptr, nullptr);
+                    if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[1], CL_FALSE, 0, szW, W_fp16, 0, nullptr, nullptr);
+                    if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[2], CL_FALSE, 0, szB, bias ? bias : &dummy, 0, nullptr, nullptr);
+                    if (err == CL_SUCCESS) {
+                        int has_b = bias ? 1 : 0;
+                        cl_.api.clSetKernelArg(cl_k_fp16_, 0, sizeof(cl_mem), &cl_buf_[0]);
+                        cl_.api.clSetKernelArg(cl_k_fp16_, 1, sizeof(cl_mem), &cl_buf_[1]);
+                        cl_.api.clSetKernelArg(cl_k_fp16_, 2, sizeof(cl_mem), &cl_buf_[2]);
+                        cl_.api.clSetKernelArg(cl_k_fp16_, 3, sizeof(cl_mem), &cl_buf_[3]);
+                        cl_.api.clSetKernelArg(cl_k_fp16_, 4, sizeof(int), &m2);
+                        cl_.api.clSetKernelArg(cl_k_fp16_, 5, sizeof(int), &N);
+                        cl_.api.clSetKernelArg(cl_k_fp16_, 6, sizeof(int), &K);
+                        cl_.api.clSetKernelArg(cl_k_fp16_, 7, sizeof(int), &has_b);
+                        size_t gsz[2] = {(size_t)((((N + 3) / 4 + 15) / 16) * 16), (size_t)((((m2 + 3) / 4 + 3) / 4) * 4)};
+                        size_t lsz[2] = {16, 4};
+                        err = cl_.api.clEnqueueNDRangeKernel(cl_.queue, cl_k_fp16_, 2, nullptr, gsz, lsz, 0, nullptr, nullptr);
+                        if (err == CL_SUCCESS) {
+                            cl_.api.clFlush(cl_.queue);
+                            // Run QNN HTP NPU concurrently on [0..m1)
+                            bool qnn_ok = linearFp16Qnn(X, W_fp16, bias, Y, m1, N, K);
+                            cl_int rerr = cl_.api.clEnqueueReadBuffer(cl_.queue, cl_buf_[3], CL_TRUE, 0, szY, Y + (size_t)m1 * N, 0, nullptr, nullptr);
+                            if (qnn_ok && rerr == CL_SUCCESS) return;
+                        }
+                    }
+                }
+            }
+        } else if (!qnn_ready_ && M >= 512) {
+            // Non-Qualcomm (e.g. Mali / Pixel Tensor): concurrent OpenCL GPU + NEON CPU
+            int m1 = std::max(64, std::min(M - 64, ((int)(M * hybrid_primary_ratio_) / 32) * 32));
+            int m2 = M - m1;
+            const size_t x1_cnt = (size_t)m1 * K;
+            x_fp16_scratch_.resize(x1_cnt);
+            size_t xi = 0;
+#if defined(DL2_HAS_NEON_FP16)
+            for (; xi + 7 < x1_cnt; xi += 8) {
+                float16x4_t h0 = vcvt_f16_f32(vld1q_f32(X + xi));
+                float16x4_t h1 = vcvt_f16_f32(vld1q_f32(X + xi + 4));
+                vst1q_f16(reinterpret_cast<__fp16*>(x_fp16_scratch_.data() + xi), vcombine_f16(h0, h1));
+            }
+#endif
+            for (; xi < x1_cnt; ++xi) x_fp16_scratch_[xi] = fp32ToFp16(X[xi]);
+
+            const size_t szX = x1_cnt * 2;
+            const size_t szW = (size_t)N * K * 2;
+            const size_t szB = bias ? (size_t)N * 4 : 4;
+            const size_t szY = (size_t)m1 * N * 4;
+            if (ensureClBuf(0, szX, CL_MEM_READ_ONLY) &&
+                ensureClBuf(1, szW, CL_MEM_READ_ONLY) &&
+                ensureClBuf(2, szB, CL_MEM_READ_ONLY) &&
+                ensureClBuf(3, szY, CL_MEM_WRITE_ONLY)) {
+                float dummy = 0.0f;
+                cl_int err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[0], CL_FALSE, 0, szX, x_fp16_scratch_.data(), 0, nullptr, nullptr);
+                if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[1], CL_FALSE, 0, szW, W_fp16, 0, nullptr, nullptr);
+                if (err == CL_SUCCESS) err = cl_.api.clEnqueueWriteBuffer(cl_.queue, cl_buf_[2], CL_FALSE, 0, szB, bias ? bias : &dummy, 0, nullptr, nullptr);
+                if (err == CL_SUCCESS) {
+                    int has_b = bias ? 1 : 0;
+                    cl_.api.clSetKernelArg(cl_k_fp16_, 0, sizeof(cl_mem), &cl_buf_[0]);
+                    cl_.api.clSetKernelArg(cl_k_fp16_, 1, sizeof(cl_mem), &cl_buf_[1]);
+                    cl_.api.clSetKernelArg(cl_k_fp16_, 2, sizeof(cl_mem), &cl_buf_[2]);
+                    cl_.api.clSetKernelArg(cl_k_fp16_, 3, sizeof(cl_mem), &cl_buf_[3]);
+                    cl_.api.clSetKernelArg(cl_k_fp16_, 4, sizeof(int), &m1);
+                    cl_.api.clSetKernelArg(cl_k_fp16_, 5, sizeof(int), &N);
+                    cl_.api.clSetKernelArg(cl_k_fp16_, 6, sizeof(int), &K);
+                    cl_.api.clSetKernelArg(cl_k_fp16_, 7, sizeof(int), &has_b);
+                    size_t gsz[2] = {(size_t)((((N + 3) / 4 + 15) / 16) * 16), (size_t)((((m1 + 3) / 4 + 3) / 4) * 4)};
+                    size_t lsz[2] = {16, 4};
+                    err = cl_.api.clEnqueueNDRangeKernel(cl_.queue, cl_k_fp16_, 2, nullptr, gsz, lsz, 0, nullptr, nullptr);
+                    if (err == CL_SUCCESS) {
+                        cl_.api.clFlush(cl_.queue);
+                        auto t0 = std::chrono::steady_clock::now();
+                        linearFp16Cpu(X + (size_t)m1 * K, W_fp16, bias, Y + (size_t)m1 * N, m2, N, K, num_threads_);
+                        auto t1 = std::chrono::steady_clock::now();
+                        cl_int rerr = cl_.api.clEnqueueReadBuffer(cl_.queue, cl_buf_[3], CL_TRUE, 0, szY, Y, 0, nullptr, nullptr);
+                        auto t2 = std::chrono::steady_clock::now();
+                        if (rerr == CL_SUCCESS) {
+                            double cpu_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+                            double wait_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+                            double gpu_ms = cpu_ms + wait_ms;
+                            if (cpu_ms > 0.2 && gpu_ms > 0.2) {
+                                float gpu_rate = (float)m1 / (float)gpu_ms;
+                                float cpu_rate = (float)m2 / (float)cpu_ms;
+                                float ideal = gpu_rate / (gpu_rate + cpu_rate);
+                                hybrid_primary_ratio_ = 0.8f * hybrid_primary_ratio_ + 0.2f * std::max(0.25f, std::min(0.90f, ideal));
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (M >= 32) {
         if (active_ == ComputeBackend::QNN_NPU && linearFp16Qnn(X, W_fp16, bias, Y, M, N, K)) return;
         if (active_ == ComputeBackend::OPENCL && linearFp16OpenCL(X, W_fp16, bias, Y, M, N, K)) return;

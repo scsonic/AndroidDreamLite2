@@ -62,9 +62,22 @@ public:
 
     // CPU reference implementations (always available as fallback)
     void linearFp16Cpu(const float* X, const uint16_t* W_fp16, const float* bias,
-                       float* Y, int M, int N, int K) const;
+                       float* Y, int M, int N, int K, int maxThreads = 0) const;
     void linearQ8Cpu(const float* X, const int8_t* Wq, const uint16_t* Ws_fp16,
-                     float* Y, int M, int N, int K) const;
+                     float* Y, int M, int N, int K, int maxThreads = 0) const;
+
+    // GPU-accelerated NCHW Conv2d for TAEF2 Tiny VAE (returns false if OpenCL unavailable)
+    bool conv2dGpu(const float* x, int Cin, int H, int W,
+                   const float* weight, const float* bias,
+                   int Cout, int K, int stride, int pad,
+                   float* out, int Hout, int Wout);
+
+    // GPU-accelerated online-softmax FlashAttention-2 for Full-Attention DiT layers
+    bool flashAttentionGpu(const float* Q, const float* K, const float* V, float* Out,
+                           int L_q, int L_kv, int H, int D, float scale);
+
+    bool hasOpenCL() const { return cl_ready_; }
+    bool hasQnnNpu() const { return qnn_ready_; }
 
 private:
     bool initOpenCL(bool verbose);
@@ -91,9 +104,14 @@ private:
     cl_program cl_prog_ = nullptr;
     cl_kernel cl_k_fp16_ = nullptr;
     cl_kernel cl_k_q8_ = nullptr;
+    cl_kernel cl_k_conv2d_ = nullptr;
+    cl_kernel cl_k_flash_attn_ = nullptr;
     cl_mem cl_buf_[4] = {nullptr, nullptr, nullptr, nullptr};
     size_t cl_buf_sz_[4] = {0, 0, 0, 0};
     std::vector<uint16_t> x_fp16_scratch_;
+    bool cl_ready_ = false;
+    bool hybrid_enabled_ = false;
+    float hybrid_primary_ratio_ = 0.70f;
 
     // Vulkan state
     VkEnv vk_;

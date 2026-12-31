@@ -71,6 +71,7 @@ bool DreamLite2Pipeline::load(const std::string& modelDir,
         unload();
         return false;
     }
+    vae_.setBackend(&backend_);
 
     loaded_ = true;
     return true;

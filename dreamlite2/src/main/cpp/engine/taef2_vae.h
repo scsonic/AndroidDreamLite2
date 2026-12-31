@@ -1,6 +1,7 @@
 #pragma once
 
 #include "taef2_vae_format.h"
+#include "gemm_backend.h"
 
 #include <cstdint>
 #include <string>
@@ -19,6 +20,7 @@ public:
     Taef2Vae& operator=(const Taef2Vae&) = delete;
 
     bool load(const std::string& asft_path, bool verbose = true);
+    void setBackend(GemmBackend* backend) { backend_ = backend; }
     void unload();
     bool isLoaded() const { return fd_ >= 0; }
     bool isTaef2() const { return is_taef2_; }
@@ -58,6 +60,7 @@ private:
 
     int fd_ = -1;
     bool is_taef2_ = false;
+    GemmBackend* backend_ = nullptr;
     VaeFileHeader hdr_{};
     std::unordered_map<std::string, TensorInfo> toc_;
 };

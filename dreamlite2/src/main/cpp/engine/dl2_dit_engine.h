@@ -107,7 +107,7 @@ private:
     GemmBackend* backend_ = nullptr;
     Dl2FileHeader hdr_{};
     std::unordered_map<std::string, GlobalTensor> globals_;
-    std::vector<uint8_t> layer_buf_; // single reusable layer streaming buffer (~35 MB)
+    std::vector<uint8_t> layer_buf_[2]; // 2-slot double-buffered async layer streaming ring
 };
 
 }  // namespace dl2

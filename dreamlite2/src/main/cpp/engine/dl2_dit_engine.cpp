@@ -1,5 +1,6 @@
 #include "dl2_dit_engine.h"
 #include "dl2_math.h"
+#include "dl2_thread_pool.h"
 
 #include <algorithm>
 #include <chrono>
@@ -7,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <future>
 #include <unistd.h>
 
 namespace dl2 {
@@ -110,10 +112,11 @@ bool Dl2DitEngine::load(const std::string& asft_path, GemmBackend* backend, bool
         GlobalTensor gt{e.dtype, e.ndim, {e.shape[0], e.shape[1], e.shape[2], e.shape[3]}, e.offset, e.nbytes};
         globals_[std::string(e.name)] = gt;
     }
-    layer_buf_.resize((size_t)hdr_.layer_stride);
+    layer_buf_[0].resize((size_t)hdr_.layer_stride);
+    layer_buf_[1].resize((size_t)hdr_.layer_stride);
 
     if (verbose) {
-        printf("[Dl2DitEngine] Loaded %s (%s, %u layers, dim=%u, stride=%.2f MiB, %u globals, backend=%s)\n",
+        printf("[Dl2DitEngine] Loaded %s (%s, %u layers, dim=%u, stride=%.2f MiB, 2-slot async ring, %u globals, backend=%s)\n",
                asft_path.c_str(), hdr_.version == 2 ? "W8A16" : "W16A16",
                hdr_.num_layers, hdr_.dim, hdr_.layer_stride / 1048576.0,
                hdr_.num_globals, backend_ ? backend_->activeBackendName().c_str() : "none");
@@ -124,8 +127,10 @@ bool Dl2DitEngine::load(const std::string& asft_path, GemmBackend* backend, bool
 void Dl2DitEngine::unload() {
     if (fd_ >= 0) { close(fd_); fd_ = -1; }
     globals_.clear();
-    layer_buf_.clear();
-    layer_buf_.shrink_to_fit();
+    for (int s = 0; s < 2; ++s) {
+        layer_buf_[s].clear();
+        layer_buf_[s].shrink_to_fit();
+    }
     backend_ = nullptr;
 }
 
@@ -682,31 +687,51 @@ bool Dl2DitEngine::runStep(const float* z_chw, int lat_h, int lat_w,
             liteca->anchor_bank1.assign((size_t)target_tokens * D, 0.0f);
         }
 
-        // 4. 20 Hybrid DiT Blocks (Layer-by-Layer Streaming!)
+        // 4. 20 Hybrid DiT Blocks (2-Slot Double-Buffered Async Layer Streaming!)
         std::vector<float> norm_h((size_t)total_tokens * D);
         std::vector<float> Q((size_t)total_tokens * D), K((size_t)total_tokens * D), V((size_t)total_tokens * D);
         std::vector<float> attn_out((size_t)total_tokens * D), proj_out((size_t)total_tokens * D);
         std::vector<float> cQ((size_t)total_tokens * D), cK((size_t)l_text * D), cV((size_t)l_text * D);
         std::vector<float> ff1((size_t)total_tokens * MLP), ff2((size_t)total_tokens * D);
 
+        auto loadLayerSlot = [&](uint32_t layer_idx, int slot) -> bool {
+            off_t loff = (off_t)(hdr_.layers_offset + (uint64_t)layer_idx * hdr_.layer_stride);
+            if (!preadAll(fd_, layer_buf_[slot].data(), (size_t)hdr_.layer_stride, loff)) return false;
+            evictPageCache(fd_, loff, (off_t)hdr_.layer_stride);
+            return true;
+        };
+
+        if (hdr_.num_layers > 0) {
+            double tio0 = nowMs();
+            if (!loadLayerSlot(0, 0)) return false;
+            io_ms += nowMs() - tio0;
+        }
+        std::future<bool> next_fut;
+
         for (uint32_t li = 0; li < hdr_.num_layers; ++li) {
-        double tio0 = nowMs();
-        off_t loff = (off_t)(hdr_.layers_offset + (uint64_t)li * hdr_.layer_stride);
-        if (!preadAll(fd_, layer_buf_.data(), (size_t)hdr_.layer_stride, loff)) return false;
-        evictPageCache(fd_, loff, (off_t)hdr_.layer_stride);
-        io_ms += nowMs() - tio0;
+        const int cur_slot = (int)(li & 1u);
+        if (li > 0) {
+            double tio0 = nowMs();
+            bool ok = next_fut.get();
+            io_ms += nowMs() - tio0;
+            if (!ok) return false;
+        }
+        if (li + 1 < hdr_.num_layers) {
+            next_fut = std::async(std::launch::async, loadLayerSlot, li + 1, (int)((li + 1) & 1u));
+        }
 
         double tc0 = nowMs();
+        const uint8_t* cur_buf = layer_buf_[cur_slot].data();
         auto f32Ptr = [&](int idx) -> const float* {
-            return reinterpret_cast<const float*>(layer_buf_.data() + hdr_.layer_offsets[idx]);
+            return reinterpret_cast<const float*>(cur_buf + hdr_.layer_offsets[idx]);
         };
         auto fp16Ptr = [&](int idx) -> const uint16_t* {
-            return reinterpret_cast<const uint16_t*>(layer_buf_.data() + hdr_.layer_offsets[idx]);
+            return reinterpret_cast<const uint16_t*>(cur_buf + hdr_.layer_offsets[idx]);
         };
         auto runLayerLinear = [&](int w_idx, int b_idx, const float* X, float* Y, int M, int N, int K) {
             const float* bias = (b_idx >= 0) ? f32Ptr(b_idx) : nullptr;
             if (hdr_.version == 2) {
-                const uint8_t* base = layer_buf_.data() + hdr_.layer_offsets[w_idx];
+                const uint8_t* base = cur_buf + hdr_.layer_offsets[w_idx];
                 const int8_t* q = reinterpret_cast<const int8_t*>(base);
                 size_t q_aligned = (((size_t)N * K) + 63u) & ~63u;
                 const uint16_t* s = reinterpret_cast<const uint16_t*>(base + q_aligned);
@@ -752,74 +777,79 @@ bool Dl2DitEngine::runStep(const float* z_chw, int lat_h, int lat_w,
         if (is_full) {
             applyRopeInPlace(Q.data(), K.data(), rope_cos.data(), rope_sin.data(), total_tokens, H1, HD1);
             const float inv_sqrt_d = 1.0f / std::sqrt((float)HD1);
-            std::vector<float> scores(total_tokens);
-            for (int h = 0; h < H1; ++h) {
-                for (int i = 0; i < total_tokens; ++i) {
-                    const float* qi = Q.data() + ((size_t)i * H1 + h) * HD1;
-                    float mx = -1e30f;
-                    for (int j = 0; j < total_tokens; ++j) {
-                        const float* kj = K.data() + ((size_t)j * H1 + h) * HD1;
-                        float dot = 0.0f;
-                        for (int d = 0; d < HD1; ++d) dot += qi[d] * kj[d];
-                        dot *= inv_sqrt_d;
-                        scores[j] = dot;
-                        if (dot > mx) mx = dot;
-                    }
-                    float sum = 0.0f;
-                    for (int j = 0; j < total_tokens; ++j) {
-                        scores[j] = std::exp(scores[j] - mx);
-                        sum += scores[j];
-                    }
-                    float inv_sum = 1.0f / sum;
-                    float* oi = attn_out.data() + ((size_t)i * H1 + h) * HD1;
-                    std::memset(oi, 0, HD1 * sizeof(float));
-                    for (int j = 0; j < total_tokens; ++j) {
-                        float w = scores[j] * inv_sum;
-                        const float* vj = V.data() + ((size_t)j * H1 + h) * HD1;
-                        for (int d = 0; d < HD1; ++d) oi[d] += w * vj[d];
+            // Multi-threaded across all 36 heads via persistent Dl2ThreadPool (faster than OpenCL on Adreno/Mali for HD=32)
+            Dl2ThreadPool::global().parallelFor(H1, [&](int h_start, int h_end) {
+                std::vector<float> scores(total_tokens);
+                for (int h = h_start; h < h_end; ++h) {
+                    for (int i = 0; i < total_tokens; ++i) {
+                        const float* qi = Q.data() + ((size_t)i * H1 + h) * HD1;
+                        float mx = -1e30f;
+                        for (int j = 0; j < total_tokens; ++j) {
+                            const float* kj = K.data() + ((size_t)j * H1 + h) * HD1;
+                            float dot = 0.0f;
+                            for (int d = 0; d < HD1; ++d) dot += qi[d] * kj[d];
+                            dot *= inv_sqrt_d;
+                            scores[j] = dot;
+                            if (dot > mx) mx = dot;
+                        }
+                        float sum = 0.0f;
+                        for (int j = 0; j < total_tokens; ++j) {
+                            scores[j] = std::exp(scores[j] - mx);
+                            sum += scores[j];
+                        }
+                        float inv_sum = 1.0f / sum;
+                        float* oi = attn_out.data() + ((size_t)i * H1 + h) * HD1;
+                        std::memset(oi, 0, HD1 * sizeof(float));
+                        for (int j = 0; j < total_tokens; ++j) {
+                            float w = scores[j] * inv_sum;
+                            const float* vj = V.data() + ((size_t)j * H1 + h) * HD1;
+                            for (int d = 0; d < HD1; ++d) oi[d] += w * vj[d];
+                        }
                     }
                 }
-            }
+            });
         } else {
-            // DreamLite2RoPELinearAttnProcessor:
+            // DreamLite2RoPELinearAttnProcessor (multi-threaded across 36 heads via persistent ThreadPool):
             // phi(x) = ELU(x) + 1; RoPE on numerator copies ONLY, raw phi on denominator.
             for (float& v : Q) v = eluPlus1(v);
             for (float& v : K) v = eluPlus1(v);
             std::vector<float> Qr = Q, Kr = K;
             applyRopeInPlace(Qr.data(), Kr.data(), rope_cos.data(), rope_sin.data(), total_tokens, H1, HD1);
 
-            std::vector<float> kv((size_t)HD1 * HD1);
-            std::vector<float> ksum(HD1);
-            for (int h = 0; h < H1; ++h) {
-                std::fill(kv.begin(), kv.end(), 0.0f);
-                std::fill(ksum.begin(), ksum.end(), 0.0f);
-                for (int j = 0; j < total_tokens; ++j) {
-                    const float* vj  = V.data()  + ((size_t)j * H1 + h) * HD1;
-                    const float* krj = Kr.data() + ((size_t)j * H1 + h) * HD1;
-                    const float* kj  = K.data()  + ((size_t)j * H1 + h) * HD1;
-                    for (int d = 0; d < HD1; ++d) ksum[d] += kj[d];
-                    for (int dv = 0; dv < HD1; ++dv) {
-                        float vv = vj[dv];
-                        float* kv_row = kv.data() + dv * HD1;
-                        for (int dk = 0; dk < HD1; ++dk) kv_row[dk] += vv * krj[dk];
+            Dl2ThreadPool::global().parallelFor(H1, [&](int h_start, int h_end) {
+                std::vector<float> kv((size_t)HD1 * HD1);
+                std::vector<float> ksum(HD1);
+                for (int h = h_start; h < h_end; ++h) {
+                    std::fill(kv.begin(), kv.end(), 0.0f);
+                    std::fill(ksum.begin(), ksum.end(), 0.0f);
+                    for (int j = 0; j < total_tokens; ++j) {
+                        const float* vj  = V.data()  + ((size_t)j * H1 + h) * HD1;
+                        const float* krj = Kr.data() + ((size_t)j * H1 + h) * HD1;
+                        const float* kj  = K.data()  + ((size_t)j * H1 + h) * HD1;
+                        for (int d = 0; d < HD1; ++d) ksum[d] += kj[d];
+                        for (int dv = 0; dv < HD1; ++dv) {
+                            float vv = vj[dv];
+                            float* kv_row = kv.data() + dv * HD1;
+                            for (int dk = 0; dk < HD1; ++dk) kv_row[dk] += vv * krj[dk];
+                        }
+                    }
+                    for (int i = 0; i < total_tokens; ++i) {
+                        const float* qri = Qr.data() + ((size_t)i * H1 + h) * HD1;
+                        const float* qi  = Q.data()  + ((size_t)i * H1 + h) * HD1;
+                        float den = 0.0f;
+                        for (int d = 0; d < HD1; ++d) den += qi[d] * ksum[d];
+                        if (den < 1e-6f) den = 1e-6f;
+                        float inv_den = 1.0f / den;
+                        float* oi = attn_out.data() + ((size_t)i * H1 + h) * HD1;
+                        for (int dv = 0; dv < HD1; ++dv) {
+                            const float* kv_row = kv.data() + dv * HD1;
+                            float num = 0.0f;
+                            for (int dk = 0; dk < HD1; ++dk) num += kv_row[dk] * qri[dk];
+                            oi[dv] = num * inv_den;
+                        }
                     }
                 }
-                for (int i = 0; i < total_tokens; ++i) {
-                    const float* qri = Qr.data() + ((size_t)i * H1 + h) * HD1;
-                    const float* qi  = Q.data()  + ((size_t)i * H1 + h) * HD1;
-                    float den = 0.0f;
-                    for (int d = 0; d < HD1; ++d) den += qi[d] * ksum[d];
-                    if (den < 1e-6f) den = 1e-6f;
-                    float inv_den = 1.0f / den;
-                    float* oi = attn_out.data() + ((size_t)i * H1 + h) * HD1;
-                    for (int dv = 0; dv < HD1; ++dv) {
-                        const float* kv_row = kv.data() + dv * HD1;
-                        float num = 0.0f;
-                        for (int dk = 0; dk < HD1; ++dk) num += kv_row[dk] * qri[dk];
-                        oi[dv] = num * inv_den;
-                    }
-                }
-            }
+            });
         }
 
         runLayerLinear(L_ATTN1_OUT_W, L_ATTN1_OUT_B, attn_out.data(), proj_out.data(), total_tokens, D, D);
@@ -847,39 +877,41 @@ bool Dl2DitEngine::runStep(const float* z_chw, int lat_h, int lat_w,
 
         {
             const float inv_sqrt_d = 1.0f / std::sqrt((float)HD2);
-            std::vector<float> scores(l_text);
-            for (int h = 0; h < H2; ++h) {
-                for (int i = 0; i < total_tokens; ++i) {
-                    const float* qi = cQ.data() + ((size_t)i * H2 + h) * HD2;
-                    float mx = -1e30f;
-                    for (int j = 0; j < l_text; ++j) {
-                        if (text_mask && text_mask[j] == 0) {
-                            scores[j] = -1e30f;
-                            continue;
+            Dl2ThreadPool::global().parallelFor(H2, [&](int h_start, int h_end) {
+                std::vector<float> scores(l_text);
+                for (int h = h_start; h < h_end; ++h) {
+                    for (int i = 0; i < total_tokens; ++i) {
+                        const float* qi = cQ.data() + ((size_t)i * H2 + h) * HD2;
+                        float mx = -1e30f;
+                        for (int j = 0; j < l_text; ++j) {
+                            if (text_mask && text_mask[j] == 0) {
+                                scores[j] = -1e30f;
+                                continue;
+                            }
+                            const float* kj = cK.data() + ((size_t)j * H2 + h) * HD2;
+                            float dot = 0.0f;
+                            for (int d = 0; d < HD2; ++d) dot += qi[d] * kj[d];
+                            dot *= inv_sqrt_d;
+                            scores[j] = dot;
+                            if (dot > mx) mx = dot;
                         }
-                        const float* kj = cK.data() + ((size_t)j * H2 + h) * HD2;
-                        float dot = 0.0f;
-                        for (int d = 0; d < HD2; ++d) dot += qi[d] * kj[d];
-                        dot *= inv_sqrt_d;
-                        scores[j] = dot;
-                        if (dot > mx) mx = dot;
-                    }
-                    float sum = 0.0f;
-                    for (int j = 0; j < l_text; ++j) {
-                        scores[j] = (scores[j] <= -1e20f) ? 0.0f : std::exp(scores[j] - mx);
-                        sum += scores[j];
-                    }
-                    float inv_sum = sum > 0.0f ? (1.0f / sum) : 0.0f;
-                    float* oi = attn_out.data() + ((size_t)i * H2 + h) * HD2;
-                    std::memset(oi, 0, HD2 * sizeof(float));
-                    for (int j = 0; j < l_text; ++j) {
-                        float w = scores[j] * inv_sum;
-                        if (w == 0.0f) continue;
-                        const float* vj = cV.data() + ((size_t)j * H2 + h) * HD2;
-                        for (int d = 0; d < HD2; ++d) oi[d] += w * vj[d];
+                        float sum = 0.0f;
+                        for (int j = 0; j < l_text; ++j) {
+                            scores[j] = (scores[j] <= -1e20f) ? 0.0f : std::exp(scores[j] - mx);
+                            sum += scores[j];
+                        }
+                        float inv_sum = sum > 0.0f ? (1.0f / sum) : 0.0f;
+                        float* oi = attn_out.data() + ((size_t)i * H2 + h) * HD2;
+                        std::memset(oi, 0, HD2 * sizeof(float));
+                        for (int j = 0; j < l_text; ++j) {
+                            float w = scores[j] * inv_sum;
+                            if (w == 0.0f) continue;
+                            const float* vj = cV.data() + ((size_t)j * H2 + h) * HD2;
+                            for (int d = 0; d < HD2; ++d) oi[d] += w * vj[d];
+                        }
                     }
                 }
-            }
+            });
         }
         runLayerLinear(L_ATTN2_OUT_W, L_ATTN2_OUT_B, attn_out.data(), proj_out.data(), total_tokens, D, D);
         for (size_t i = 0; i < hidden.size(); ++i) hidden[i] += proj_out[i];
