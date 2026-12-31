@@ -77,9 +77,19 @@ ASFT 模型託管位置：[huggingface.co/evankuo/ASFT](https://huggingface.co/e
 - **互動照片編輯器 (`InteractiveEditCanvasView`)**：
   - **畫線模式 (Line Mode)**：純自由筆刷（8 色 + 粗細可調、復原／清空），線就是線，不會自動改動 `Prompt`。
   - **畫格子模式 (Box Mode)**：在照片上拉出彩色方框後，自動跳出對話框讓你輸入該顏色格子要做什麼，並自動將 `In the <color> box, ...` 補進 `Prompt`。
-- **生成排程佇列 (Queue 分頁)**：可連續加入多個 T2I / I2I 生成任務，預設自動依序執行並支援 **暫停 / 繼續**；點選歷史紀錄的 **Edit** 可將完整參數與參考圖帶回原本頁面重新編輯。
+- **生成排程佇列 (Queue 分頁)**：可連續加入多個 T2I / I2I 生成任務，預設自動依序執行並支援 **暫停 / 繼續**；卡片精簡化並於右上角提供 **`⋯` 選單**（`Edit` / `儲存 PNG` / `刪除`），點擊已完成圖片可開啟 **全螢幕雙指縮放看圖介面**（輕點一下切換顯示／隱藏左上角 `← Back`）。
 - **模型管理與下載介面**：支援從 HuggingFace (`evankuo/ASFT`) 斷點續傳下載 `W16A16` 與 `W8A16` 模型，並支援掃描本機目錄（方便離線或 `adb push` 測試）。
 - **About 與 GEMM Benchmark**：即時硬體偵測、表格化 **GEMM Benchmark**（CPU / OpenCL / Vulkan / NPU 實測 `W16A16` 與 `W8A16` 速度與誤差）、ASFT 4GB 手機 Streaming 說明與連結授權列表。
+
+### Google Pixel 7 實機 App 截圖
+
+| 圖生圖 / 四圖參考合成 | 互動畫線／畫格子編輯器 | Queue 佇列與右上角 `⋯` 選單 |
+| :---: | :---: | :---: |
+| ![圖生圖與四圖參考](docs/screenshots/01_edit_i2i_screen.png) | ![互動畫格子編輯器](docs/screenshots/02_edit_canvas_box.png) | ![Queue 分頁](docs/screenshots/03_queue_screen.png) |
+
+| 全螢幕雙指縮放看圖介面 | GEMM Benchmark (`W16A16` / `W8A16`) | ASFT 模型下載管理 |
+| :---: | :---: | :---: |
+| ![全螢幕看圖](docs/screenshots/04_fullscreen_viewer.png) | ![GEMM Benchmark](docs/screenshots/05_about_benchmark.png) | ![模型管理介面](docs/screenshots/06_models_screen.png) |
 
 ---
 

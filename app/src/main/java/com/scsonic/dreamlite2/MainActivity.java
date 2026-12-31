@@ -14,6 +14,7 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.view.Gravity;
 import android.view.LayoutInflater;
+import android.view.Menu;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
@@ -23,6 +24,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.SeekBar;
 import android.widget.Spinner;
@@ -381,6 +383,11 @@ public class MainActivity extends AppCompatActivity {
         btnGenerate.setOnClickListener(v -> enqueueGeneration());
         btnCancel.setOnClickListener(v -> queueManager.cancelRunning());
         btnSaveImage.setOnClickListener(v -> saveBitmapToGallery(lastOutputBitmap));
+        ivOutput.setOnClickListener(v -> {
+            if (lastOutputBitmap != null) {
+                openFullscreenImageDialog(lastOutputBitmap);
+            }
+        });
         btnSendToEdit.setOnClickListener(v -> {
             if (lastOutputBitmap != null) {
                 refBitmaps[0] = lastOutputBitmap.copy(Bitmap.Config.ARGB_8888, false);
@@ -527,9 +534,7 @@ public class MainActivity extends AppCompatActivity {
             TextView tvPrompt = card.findViewById(R.id.tvJobPrompt);
             TextView tvMeta = card.findViewById(R.id.tvJobMeta);
             TextView tvTiming = card.findViewById(R.id.tvJobTiming);
-            Button btnEdit = card.findViewById(R.id.btnJobEdit);
-            Button btnSave = card.findViewById(R.id.btnJobSave);
-            Button btnDel = card.findViewById(R.id.btnJobDelete);
+            View btnMore = card.findViewById(R.id.btnJobMore);
 
             tvStat.setText(job.status);
             if (QueueJob.STATUS_DONE.equals(job.status)) {
@@ -560,35 +565,73 @@ public class MainActivity extends AppCompatActivity {
                 tvTiming.setText("");
             }
 
-            boolean hasOut = !job.outputPath.isEmpty() && new File(job.outputPath).exists();
-            btnSave.setVisibility(hasOut ? View.VISIBLE : View.GONE);
+            final boolean hasOut = !job.outputPath.isEmpty() && new File(job.outputPath).exists();
             if (hasOut) {
                 Bitmap thumb = decodeSampledBitmap(job.outputPath, 160, 160);
                 if (thumb != null) ivThumb.setImageBitmap(thumb);
                 ivThumb.setOnClickListener(v -> {
                     Bitmap full = BitmapFactory.decodeFile(job.outputPath);
                     if (full != null) {
-                        lastOutputBitmap = full;
-                        ivOutput.setImageBitmap(full);
-                        btnSaveImage.setEnabled(true);
-                        btnSendToEdit.setEnabled(true);
-                        bottomNav.setSelectedItemId(R.id.nav_generate);
+                        openFullscreenImageDialog(full);
                     }
-                });
-                btnSave.setOnClickListener(v -> {
-                    Bitmap full = BitmapFactory.decodeFile(job.outputPath);
-                    saveBitmapToGallery(full);
                 });
             } else if (job.isI2i && !job.refPaths.isEmpty() && new File(job.refPaths.get(0)).exists()) {
                 Bitmap thumb = decodeSampledBitmap(job.refPaths.get(0), 160, 160);
                 if (thumb != null) ivThumb.setImageBitmap(thumb);
             }
 
-            btnEdit.setOnClickListener(v -> restoreJobForEditing(job));
-            btnDel.setOnClickListener(v -> queueManager.deleteJob(job.id));
+            btnMore.setOnClickListener(v -> {
+                PopupMenu popup = new PopupMenu(this, v);
+                popup.getMenu().add(Menu.NONE, 1, 1, R.string.btn_queue_edit);
+                if (hasOut) {
+                    popup.getMenu().add(Menu.NONE, 2, 2, R.string.btn_save);
+                }
+                popup.getMenu().add(Menu.NONE, 3, 3, R.string.btn_delete);
+                popup.setOnMenuItemClickListener(item -> {
+                    int itemId = item.getItemId();
+                    if (itemId == 1) {
+                        restoreJobForEditing(job);
+                        return true;
+                    } else if (itemId == 2 && hasOut) {
+                        Bitmap full = BitmapFactory.decodeFile(job.outputPath);
+                        saveBitmapToGallery(full);
+                        return true;
+                    } else if (itemId == 3) {
+                        queueManager.deleteJob(job.id);
+                        return true;
+                    }
+                    return false;
+                });
+                popup.show();
+            });
 
             queueListContainer.addView(card);
         }
+    }
+
+    private void openFullscreenImageDialog(Bitmap bmp) {
+        if (bmp == null) return;
+        Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        dialog.setContentView(R.layout.dialog_fullscreen_image);
+
+        ZoomableImageView zoomIv = dialog.findViewById(R.id.zoomableImageView);
+        View topBar = dialog.findViewById(R.id.fullscreenTopBar);
+        View btnBack = dialog.findViewById(R.id.btnFullscreenBack);
+
+        zoomIv.setImageBitmap(bmp);
+        btnBack.setOnClickListener(v -> dialog.dismiss());
+        zoomIv.setOnSingleTapListener(() -> {
+            if (topBar.getVisibility() == View.VISIBLE) {
+                topBar.animate().alpha(0f).setDuration(150)
+                        .withEndAction(() -> topBar.setVisibility(View.GONE)).start();
+            } else {
+                topBar.setAlpha(0f);
+                topBar.setVisibility(View.VISIBLE);
+                topBar.animate().alpha(1f).setDuration(150).start();
+            }
+        });
+
+        dialog.show();
     }
 
     private void restoreJobForEditing(QueueJob job) {

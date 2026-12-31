@@ -77,9 +77,19 @@ Composing 3 separate `1024×1024` reference images — placing the woven straw h
 - **Interactive Photo Editor (`InteractiveEditCanvasView`)**:
   - **Line Mode**: Freehand sketch strokes with 8 colors and adjustable stroke width (lines stay purely visual without altering your prompt).
   - **Box Mode**: Drag colored bounding boxes on the photo—automatically prompts you for what each colored box should do and appends `In the <color> box, ...` directly into the `Prompt`.
-- **Generation Queue Tab**: Enqueue multiple T2I/I2I jobs back-to-back, auto-run or **Pause/Resume** execution, inspect timing & parameters, and tap **Edit** on any past job to restore its exact prompt, refs, resolution, precision, and seed back into the Generate tab.
+- **Generation Queue Tab**: Enqueue multiple T2I/I2I jobs back-to-back, auto-run or **Pause/Resume** execution, compact cards with top-right **`⋯` More menu** (`Edit` / `Save PNG` / `Delete`), and tap any completed image to open the **Full-Screen Pinch-Zoom Viewer** (with single-tap toggleable top-left `← Back` bar).
 - **ASFT Model Manager**: Resumable HuggingFace downloader (`evankuo/ASFT`) for both `W16A16` and `W8A16` DiT weights + local directory scanning for offline / `adb push` testing.
 - **About & GEMM Benchmark**: Live hardware capability probe, structured **GEMM Benchmark** table (`W16A16` & `W8A16` across CPU / OpenCL / Vulkan / NPU), ASFT 4GB streaming overview, and unified Links & Licenses.
+
+### Real-Device App Screenshots (Google Pixel 7)
+
+| Edit Image / 4-Ref Compose | Interactive Box & Line Editor | Generation Queue (`⋯` Menu) |
+| :---: | :---: | :---: |
+| ![Edit Image 4-Ref](docs/screenshots/01_edit_i2i_screen.png) | ![Interactive Box Editor](docs/screenshots/02_edit_canvas_box.png) | ![Queue Screen](docs/screenshots/03_queue_screen.png) |
+
+| Full-Screen Pinch-Zoom Viewer | GEMM Benchmark (`W16A16` / `W8A16`) | ASFT Model Manager |
+| :---: | :---: | :---: |
+| ![Full-Screen Viewer](docs/screenshots/04_fullscreen_viewer.png) | ![GEMM Benchmark](docs/screenshots/05_about_benchmark.png) | ![Model Manager](docs/screenshots/06_models_screen.png) |
 
 ---
 
