@@ -22,7 +22,8 @@ Android 手機對單一 App 的記憶體上限非常嚴格（超過即觸發 LMK
 | 元件 | 架構說明 | 精度 | ASFT 檔案 | 檔案大小 | Streaming 峰值 RAM |
 | :--- | :--- | :---: | :--- | :---: | :---: |
 | **Text Encoder** | Qwen3.5-0.8B 純文字（18 層 GatedDeltaNet + 6 層 Full Attn，已剔除 Vision Tower） | **W8A16 (`Q8_0`)** | `qwen3.5-0.8b-q8.asft` | 763.9 MiB | ~40–60 MiB |
-| **DiT Backbone** | DreamLite2-mobile 0.39B Hybrid DiT（前 2 Full + 中 16 RoPE Linear + 後 2 Full，4-step CFG-free） | **W16A16 (`FP16`)** | `dreamlite2-mobile-fp16.asft` | 739.7 MiB | ~120–180 MiB |
+| **DiT Backbone (W16A16)** | DreamLite2-mobile 0.39B Hybrid DiT（前 2 Full + 中 16 RoPE Linear + 後 2 Full，4-step CFG-free） | **W16A16 (`FP16`)** | `dreamlite2-mobile-fp16.asft` | 739.7 MiB | ~120–180 MiB |
+| **DiT Backbone (W8A16)** | DreamLite2-mobile 0.39B Hybrid DiT（權重量化版，檔案更小、Streaming 讀取更快） | **W8A16 (`Q8_0`)** | `dreamlite2-mobile-q8.asft` | 431.2 MiB | ~70–110 MiB |
 | **VAE** | TAEF2 Tiny VAE（32-ch latent，8× 空間縮放） | **FP16** | `taef2-fp16.asft` | 5.1 MiB | ~30 MiB |
 | **Tokenizer** | Qwen2 / Qwen3.5 Byte-Level BPE | — | `tokenizer.json` | 12.2 MiB | ~15 MiB |
 
@@ -59,17 +60,26 @@ ASFT 模型託管位置：[huggingface.co/evankuo/ASFT](https://huggingface.co/e
 | **畫線草圖編輯 (Line Mode)** (`53.6s`)<br>頭頂畫藍色貓耳線條生成毛絨貓耳髮箍 | ![藍線草圖輸入](docs/gallery/06_sketch_input.png) | ![藍線草圖結果](docs/gallery/06_sketch_edit_result.png) |
 | **多圖參考合成 (Compose)** (`73.2s`)<br>將圖 1 女子合成進圖 3 拉麵店吧檯吃拉麵 | Ref 1 (`01`) + Ref 2 (`03`) | ![多圖合成結果](docs/gallery/07_compose_2ref.png) |
 
+### 3. 1024×1024 三圖參考多圖編輯（亞洲女孩 + 草帽 + 金框眼鏡）
+
+同時輸入三張 `1024×1024` 參考圖，將草帽（`Ref 2`）與金框圓眼鏡（`Ref 3`）自然戴上亞洲女孩（`Ref 1`）的臉部與頭頂，完整保留人物神韻、針織毛衣與自然光影：
+
+| Ref 1：亞洲女孩 (`1024×1024`) | Ref 2：編織草帽 (`1024×1024`) | Ref 3：金框眼鏡 (`1024×1024`) | 三圖合成結果 (`1024×1024`) |
+| :---: | :---: | :---: | :---: |
+| ![亞洲女孩參考圖](docs/gallery/08_compose3_girl.png) | ![草帽參考圖](docs/gallery/08_compose3_hat.png) | ![金框眼鏡參考圖](docs/gallery/08_compose3_glasses.png) | ![三圖合成結果](docs/gallery/08_compose3_result.png) |
+
 ---
 
 ## Android App 功能 (`com.scsonic.dreamlite2`)
 
-- **文生圖 (Text-to-Image)**：支援中英文 `Prompt`、多組長寬比 `Resolution`、`Steps`、`Seed` 及 `Backend` 切換。
+- **文生圖 (Text-to-Image)**：支援中英文 `Prompt`、**歷史 Prompt 清單快速選取**（直接帶入 `Queue` 中曾用過的 Prompt）、多組長寬比 `Resolution`、`Steps`、預設隨機可自訂 `Seed`、`W16A16 / W8A16` DiT 精度切換與 `Backend` 選擇。
 - **圖生圖與四圖參考 (Image-to-Image / Compose)**：提供 **4 組參考圖槽位 (`Ref 1`–`Ref 4`)**，生成結果可一鍵「送去編輯」。
 - **互動照片編輯器 (`InteractiveEditCanvasView`)**：
   - **畫線模式 (Line Mode)**：純自由筆刷（8 色 + 粗細可調、復原／清空），線就是線，不會自動改動 `Prompt`。
   - **畫格子模式 (Box Mode)**：在照片上拉出彩色方框後，自動跳出對話框讓你輸入該顏色格子要做什麼，並自動將 `In the <color> box, ...` 補進 `Prompt`。
-- **模型管理與下載介面**：支援從 HuggingFace (`evankuo/ASFT`) 斷點續傳下載，並支援掃描本機目錄（方便離線或 `adb push` 測試）。
-- **多國語系與 About 頁**：內建 **English / 繁體中文 / 简体中文** 切換（中文介面保留英文專有名詞）、即時硬體與後端偵測、架構與授權說明。
+- **生成排程佇列 (Queue 分頁)**：可連續加入多個 T2I / I2I 生成任務，預設自動依序執行並支援 **暫停 / 繼續**；點選歷史紀錄的 **Edit** 可將完整參數與參考圖帶回原本頁面重新編輯。
+- **模型管理與下載介面**：支援從 HuggingFace (`evankuo/ASFT`) 斷點續傳下載 `W16A16` 與 `W8A16` 模型，並支援掃描本機目錄（方便離線或 `adb push` 測試）。
+- **About 與 GEMM Benchmark**：即時硬體偵測、表格化 **GEMM Benchmark**（CPU / OpenCL / Vulkan / NPU 實測 `W16A16` 與 `W8A16` 速度與誤差）、ASFT 4GB 手機 Streaming 說明與連結授權列表。
 
 ---
 

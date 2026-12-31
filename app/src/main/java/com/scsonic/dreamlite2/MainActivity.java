@@ -93,11 +93,12 @@ public class MainActivity extends AppCompatActivity {
     };
 
     private static final String[][] LICENSE_ITEMS = {
-            {"Package: com.scsonic.dreamlite2 (Apache-2.0)", "https://github.com/scsonic/AndroidDreamLite2"},
-            {"DreamLite2 Model: ByteDance (CC-BY-NC-4.0)", "https://huggingface.co/ByteDance/DreamLite2"},
-            {"Qwen3.5-0.8B: Alibaba Qwen Team (Apache-2.0)", "https://huggingface.co/Qwen/Qwen3.5-0.8B"},
-            {"TAEF2 / TAESD: Ollin Boer Bohan (MIT)", "https://github.com/madebyollin/taesd"},
-            {"ASFT Container: evankuo/ASFT (Apache-2.0)", "https://huggingface.co/evankuo/ASFT/tree/main"},
+            {"DreamLite2 Official Model (ByteDance · CC-BY-NC-4.0)", "https://huggingface.co/ByteDance/DreamLite2"},
+            {"AndroidDreamLite2 GitHub (Apache-2.0)", "https://github.com/scsonic/AndroidDreamLite2"},
+            {"Report Issue / Feedback (GitHub Issues)", "https://github.com/scsonic/AndroidDreamLite2/issues"},
+            {"ASFT Container & Weights (evankuo/ASFT · Apache-2.0)", "https://huggingface.co/evankuo/ASFT/tree/main"},
+            {"Qwen3.5-0.8B Text Encoder (Alibaba Qwen Team · Apache-2.0)", "https://huggingface.co/Qwen/Qwen3.5-0.8B"},
+            {"TAEF2 / TAESD Tiny VAE (Ollin Boer Bohan · MIT)", "https://github.com/madebyollin/taesd"},
     };
 
     private static final int[] COLOR_VALUES = {
@@ -276,12 +277,25 @@ public class MainActivity extends AppCompatActivity {
             row.setFocusable(true);
             row.setOnClickListener(v -> openUrl(url));
 
-            TextView tv = new TextView(this);
-            tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            tv.setText(label);
-            tv.setTextColor(getColor(R.color.text_primary));
-            tv.setTextSize(12.5f);
-            row.addView(tv);
+            LinearLayout textCol = new LinearLayout(this);
+            textCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            textCol.setOrientation(LinearLayout.VERTICAL);
+
+            TextView tvTitle = new TextView(this);
+            tvTitle.setText(label);
+            tvTitle.setTextColor(getColor(R.color.text_primary));
+            tvTitle.setTextSize(13f);
+            tvTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+            textCol.addView(tvTitle);
+
+            TextView tvSub = new TextView(this);
+            tvSub.setText(url);
+            tvSub.setTextColor(getColor(R.color.text_secondary));
+            tvSub.setTextSize(11f);
+            tvSub.setPadding(0, 4, 0, 0);
+            textCol.addView(tvSub);
+
+            row.addView(textCol);
 
             TextView icon = new TextView(this);
             icon.setText("↗");
@@ -353,6 +367,7 @@ public class MainActivity extends AppCompatActivity {
 
         // Clicking Random clears seed back to Random mode (empty = auto random each enqueue)
         findViewById(R.id.btnRandomSeed).setOnClickListener(v -> etSeed.setText(""));
+        findViewById(R.id.btnPromptHistory).setOnClickListener(v -> showPromptHistoryDialog());
 
         btnOpenCanvasEditor.setOnClickListener(v -> {
             if (refBitmaps[0] == null) {
@@ -380,13 +395,6 @@ public class MainActivity extends AppCompatActivity {
         btnRunBenchmark.setOnClickListener(v -> runGemmBenchmarkAsync());
 
         findViewById(R.id.rowAsftLink).setOnClickListener(v -> openUrl("https://huggingface.co/evankuo/ASFT/tree/main"));
-        findViewById(R.id.rowGithubLink).setOnClickListener(v -> openUrl("https://github.com/scsonic/AndroidDreamLite2"));
-        findViewById(R.id.rowGithubIssuesLink).setOnClickListener(v -> openUrl("https://github.com/scsonic/AndroidDreamLite2/issues"));
-        findViewById(R.id.rowDreamLite2HfLink).setOnClickListener(v -> openUrl("https://huggingface.co/ByteDance/DreamLite2"));
-
-        findViewById(R.id.rowAsftLink).setOnClickListener(v -> openUrl("https://huggingface.co/evankuo/ASFT/tree/main"));
-        findViewById(R.id.rowGithubLink).setOnClickListener(v -> openUrl("https://github.com/scsonic/AndroidDreamLite2"));
-        findViewById(R.id.rowDreamLite2HfLink).setOnClickListener(v -> openUrl("https://huggingface.co/ByteDance/DreamLite2"));
 
         btnDownloadModels.setOnClickListener(v -> startDownloadModels());
         btnCancelDownload.setOnClickListener(v -> {
@@ -394,6 +402,32 @@ public class MainActivity extends AppCompatActivity {
         });
         findViewById(R.id.btnScanLocal).setOnClickListener(v -> refreshModelStatus());
         findViewById(R.id.btnDeleteModels).setOnClickListener(v -> confirmDeleteModels());
+    }
+
+    private void showPromptHistoryDialog() {
+        List<QueueJob> jobs = queueManager.getJobsSnapshot();
+        List<String> uniquePrompts = new ArrayList<>();
+        for (QueueJob j : jobs) {
+            if (j.prompt != null) {
+                String p = j.prompt.trim();
+                if (!p.isEmpty() && !uniquePrompts.contains(p)) {
+                    uniquePrompts.add(p);
+                }
+            }
+        }
+        if (uniquePrompts.isEmpty()) {
+            Toast.makeText(this, R.string.prompt_history_empty, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] items = uniquePrompts.toArray(new String[0]);
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.prompt_history_title)
+                .setItems(items, (d, which) -> {
+                    etPrompt.setText(items[which]);
+                    etPrompt.setSelection(etPrompt.getText().length());
+                })
+                .setNegativeButton(R.string.btn_cancel, null)
+                .show();
     }
 
     private void setModeI2i(boolean i2i) {

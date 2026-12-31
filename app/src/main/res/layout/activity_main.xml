@@ -123,14 +123,33 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- Prompt -->
-                <TextView
-                    android:layout_width="wrap_content"
+                <!-- Prompt + History List Icon -->
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:text="@string/prompt_label"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="12sp" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/prompt_label"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+
+                    <ImageButton
+                        android:id="@+id/btnPromptHistory"
+                        android:layout_width="36dp"
+                        android:layout_height="32dp"
+                        android:background="@color/surface_elevated"
+                        android:contentDescription="@string/prompt_history_title"
+                        android:padding="4dp"
+                        android:scaleType="centerInside"
+                        android:src="@android:drawable/ic_menu_recent_history"
+                        app:tint="@color/accent_primary" />
+                </LinearLayout>
 
                 <EditText
                     android:id="@+id/etPrompt"
@@ -651,7 +670,7 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- Project & Official Model Links -->
+                <!-- Unified Links & Licenses Section -->
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -662,91 +681,11 @@
                     android:textStyle="bold" />
 
                 <LinearLayout
-                    android:id="@+id/rowGithubLink"
+                    android:id="@+id/licensesListContainer"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:background="@color/surface_dark"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:padding="12dp">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/about_link_github"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="↗"
-                        android:textColor="@color/accent_primary"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:id="@+id/rowGithubIssuesLink"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:background="@color/surface_dark"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:padding="12dp">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/about_link_github_issues"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="↗"
-                        android:textColor="@color/accent_primary"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:id="@+id/rowDreamLite2HfLink"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:background="@color/surface_dark"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:padding="12dp">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/about_link_dreamlite2_hf"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="↗"
-                        android:textColor="@color/accent_primary"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
+                    android:orientation="vertical" />
 
                 <!-- Thanks to ByteDance -->
                 <TextView
@@ -842,30 +781,13 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
+                    android:layout_marginBottom="20dp"
                     android:background="@color/surface_dark"
                     android:lineSpacingExtra="4dp"
                     android:padding="12dp"
                     android:text="@string/about_arch_desc"
                     android:textColor="@color/text_primary"
                     android:textSize="13sp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:text="@string/about_license_title"
-                    android:textColor="@color/accent_primary"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
-
-                <!-- Clickable Licenses List with External Link Icons -->
-                <LinearLayout
-                    android:id="@+id/licensesListContainer"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:layout_marginBottom="20dp"
-                    android:orientation="vertical" />
             </LinearLayout>
         </ScrollView>
     </FrameLayout>

@@ -22,7 +22,8 @@ Mobile smartphones have strict per-process RAM budgets enforced by Android's LMK
 | Component | Architecture | Precision | ASFT File | Size | Peak Streaming RAM |
 | :--- | :--- | :---: | :--- | :---: | :---: |
 | **Text Encoder** | Qwen3.5-0.8B Text-Only (18 GatedDeltaNet + 6 Full Attn, Vision Tower stripped) | **W8A16 (`Q8_0`)** | `qwen3.5-0.8b-q8.asft` | 763.9 MiB | ~40–60 MiB |
-| **DiT Backbone** | DreamLite2-mobile 0.39B Hybrid DiT (2 Full + 16 RoPE Linear + 2 Full, 4-step CFG-free) | **W16A16 (`FP16`)** | `dreamlite2-mobile-fp16.asft` | 739.7 MiB | ~120–180 MiB |
+| **DiT Backbone (W16A16)** | DreamLite2-mobile 0.39B Hybrid DiT (2 Full + 16 RoPE Linear + 2 Full, 4-step CFG-free) | **W16A16 (`FP16`)** | `dreamlite2-mobile-fp16.asft` | 739.7 MiB | ~120–180 MiB |
+| **DiT Backbone (W8A16)** | DreamLite2-mobile 0.39B Hybrid DiT (quantized weights for lower storage & faster streaming) | **W8A16 (`Q8_0`)** | `dreamlite2-mobile-q8.asft` | 431.2 MiB | ~70–110 MiB |
 | **VAE** | TAEF2 Tiny VAE (32-ch latent, 8× spatial scale) | **FP16** | `taef2-fp16.asft` | 5.1 MiB | ~30 MiB |
 | **Tokenizer** | Qwen2 / Qwen3.5 Byte-Level BPE | — | `tokenizer.json` | 12.2 MiB | ~15 MiB |
 
@@ -59,17 +60,26 @@ All images below were generated **100% on-device** on a **Qualcomm QCS8550 (`Aid
 | **Line / Sketch Mode** (`53.6s`)<br>*"Generate a realistic cute black fluffy cat-ears headband following the blue drawn sketch."* | ![Sketch Input](docs/gallery/06_sketch_input.png) | ![Sketch Result](docs/gallery/06_sketch_edit_result.png) |
 | **Multi-Image Compose** (`73.2s`)<br>*"Place the woman from image 1 sitting happily inside the ramen shop from image 2, eating ramen."* | Ref 1 (`01`) + Ref 2 (`03`) | ![Compose Result](docs/gallery/07_compose_2ref.png) |
 
+### 3. 1024×1024 3-Reference Multi-Image Compose (Asian Girl + Straw Hat + Round Glasses)
+
+Composing 3 separate `1024×1024` reference images — placing the woven straw hat (`Ref 2`) and gold-rimmed round glasses (`Ref 3`) naturally onto the Asian woman (`Ref 1`) while preserving identity, sweater, and lighting:
+
+| Ref 1: Asian Girl (`1024×1024`) | Ref 2: Straw Hat (`1024×1024`) | Ref 3: Round Glasses (`1024×1024`) | Composed Output (`1024×1024`) |
+| :---: | :---: | :---: | :---: |
+| ![Asian Girl Ref](docs/gallery/08_compose3_girl.png) | ![Straw Hat Ref](docs/gallery/08_compose3_hat.png) | ![Round Glasses Ref](docs/gallery/08_compose3_glasses.png) | ![3-Ref Compose Result](docs/gallery/08_compose3_result.png) |
+
 ---
 
 ## Android App Features (`com.scsonic.dreamlite2`)
 
-- **Text-to-Image (T2I)**: Prompt input, resolution buckets (`512×512` up to `1408×704`), Steps, Seed, and Backend selector (`Auto` / `CPU` / `OpenCL` / `Vulkan` / `Qualcomm NPU`).
+- **Text-to-Image (T2I)**: Prompt input with **Prompt History** quick-picker (re-use any previous prompt from your Queue), resolution buckets (`512×512` up to `1408×704`), Steps, Random-by-default Seed (or manual entry), DiT Precision (`W16A16` / `W8A16`), and Backend selector (`Auto` / `CPU` / `OpenCL` / `Vulkan` / `Qualcomm NPU`).
 - **Image-to-Image & 4-Reference Compose**: Up to **4 reference image slots** (`Ref 1`–`Ref 4`) with one-tap "Send to Edit" from generated outputs.
 - **Interactive Photo Editor (`InteractiveEditCanvasView`)**:
   - **Line Mode**: Freehand sketch strokes with 8 colors and adjustable stroke width (lines stay purely visual without altering your prompt).
   - **Box Mode**: Drag colored bounding boxes on the photo—automatically prompts you for what each colored box should do and appends `In the <color> box, ...` directly into the `Prompt`.
-- **ASFT Model Manager**: Resumable HuggingFace downloader (`evankuo/ASFT`) + local directory scanning for offline / `adb push` testing.
-- **Multilingual UI & About**: Built-in **English / 繁體中文 / 简体中文** switcher (preserving standard English technical terms), live hardware & backend capability probe, and license credits.
+- **Generation Queue Tab**: Enqueue multiple T2I/I2I jobs back-to-back, auto-run or **Pause/Resume** execution, inspect timing & parameters, and tap **Edit** on any past job to restore its exact prompt, refs, resolution, precision, and seed back into the Generate tab.
+- **ASFT Model Manager**: Resumable HuggingFace downloader (`evankuo/ASFT`) for both `W16A16` and `W8A16` DiT weights + local directory scanning for offline / `adb push` testing.
+- **About & GEMM Benchmark**: Live hardware capability probe, structured **GEMM Benchmark** table (`W16A16` & `W8A16` across CPU / OpenCL / Vulkan / NPU), ASFT 4GB streaming overview, and unified Links & Licenses.
 
 ---
 

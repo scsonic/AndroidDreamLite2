@@ -12,6 +12,8 @@
 
     <string name="prompt_label">Prompt</string>
     <string name="prompt_hint">輸入畫面描述或編輯指令（中英皆可）…</string>
+    <string name="prompt_history_title">Prompt 歷史紀錄（來自 Queue）</string>
+    <string name="prompt_history_empty">Queue 中尚無任何 Prompt 紀錄。</string>
     <string name="resolution_label">Resolution</string>
     <string name="steps_label">Steps</string>
     <string name="seed_label">Seed</string>
@@ -77,7 +79,7 @@
 
     <string name="about_title">About DreamLite2 ASFT</string>
     <string name="about_asft_banner">ASFT: Streaming loading 即使是 4GB RAM 手機也能運行</string>
-    <string name="about_links_title">專案與模型連結 (Links)</string>
+    <string name="about_links_title">專案連結與授權 (Links &amp; Licenses)</string>
     <string name="about_link_github">GitHub: scsonic/AndroidDreamLite2</string>
     <string name="about_link_github_issues">問題回報 / Issue（前往 GitHub Issues）</string>
     <string name="about_link_dreamlite2_hf">官方 DreamLite2 Hugging Face</string>
