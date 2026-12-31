@@ -39,6 +39,7 @@ public class QueueManager {
     private final List<QueueJob> jobs = new ArrayList<>();
     private final Object lock = new Object();
     private boolean paused = false; // Default: auto-run enabled
+    private boolean benchmarkRunning = false;
     private boolean shutdown = false;
     private QueueJob runningJob = null;
     private Thread workerThread;
@@ -64,6 +65,33 @@ public class QueueManager {
 
     public boolean isPaused() {
         synchronized (lock) { return paused; }
+    }
+
+    public boolean isRunning() {
+        synchronized (lock) { return runningJob != null; }
+    }
+
+    public boolean isBenchmarkRunning() {
+        synchronized (lock) { return benchmarkRunning; }
+    }
+
+    /** Atomically reserve execution slot for GEMM Benchmark if no Queue job is running. */
+    public boolean tryAcquireForBenchmark() {
+        synchronized (lock) {
+            if (runningJob != null || benchmarkRunning) {
+                return false;
+            }
+            benchmarkRunning = true;
+            return true;
+        }
+    }
+
+    public void releaseBenchmark() {
+        synchronized (lock) {
+            benchmarkRunning = false;
+            lock.notifyAll();
+        }
+        notifyUpdated();
     }
 
     public void setPaused(boolean p) {
@@ -171,7 +199,7 @@ public class QueueManager {
                 QueueJob next = null;
                 synchronized (lock) {
                     while (!shutdown) {
-                        if (!paused) {
+                        if (!paused && !benchmarkRunning) {
                             // Pick oldest PENDING job (FIFO execution order)
                             for (int i = jobs.size() - 1; i >= 0; i--) {
                                 if (QueueJob.STATUS_PENDING.equals(jobs.get(i).status)) {

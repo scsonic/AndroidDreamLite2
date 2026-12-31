@@ -688,6 +688,17 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
+        // Mutual exclusion: disable GEMM Benchmark while Queue is running (or benchmark already running)
+        boolean queueBusy = (running != null) || queueManager.isRunning();
+        boolean benchBusy = queueManager.isBenchmarkRunning();
+        btnRunBenchmark.setEnabled(!queueBusy && !benchBusy);
+        btnRunBenchmark.setAlpha((queueBusy || benchBusy) ? 0.5f : 1.0f);
+        if (queueBusy && !benchBusy && tblBenchmark.getVisibility() != View.VISIBLE) {
+            tvBenchmarkResult.setVisibility(View.VISIBLE);
+            tvBenchmarkResult.setText(R.string.bench_blocked_by_queue);
+            tvBenchmarkResult.setTextColor(getColor(R.color.text_secondary));
+        }
+
         // Render Queue tab cards
         tvQueueEmpty.setVisibility(jobs.isEmpty() ? View.VISIBLE : View.GONE);
         queueListContainer.removeAllViews();
@@ -1067,15 +1078,27 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void runGemmBenchmarkAsync() {
+        if (!queueManager.tryAcquireForBenchmark()) {
+            Toast.makeText(this, R.string.bench_blocked_by_queue, Toast.LENGTH_SHORT).show();
+            refreshQueueUi();
+            return;
+        }
         btnRunBenchmark.setEnabled(false);
+        btnRunBenchmark.setAlpha(0.5f);
         tvBenchmarkResult.setVisibility(View.VISIBLE);
         tvBenchmarkResult.setText(R.string.bench_running);
         tblBenchmark.setVisibility(View.GONE);
         probeExecutor.execute(() -> {
-            String report = DreamLite2Engine.runGemmBenchmark(getQnnLibDir());
+            String report;
+            try {
+                report = DreamLite2Engine.runGemmBenchmark(getQnnLibDir());
+            } finally {
+                queueManager.releaseBenchmark();
+            }
+            final String finalReport = report;
             runOnUiThread(() -> {
-                renderBenchmarkTable(report);
-                btnRunBenchmark.setEnabled(true);
+                renderBenchmarkTable(finalReport);
+                refreshQueueUi();
             });
         });
     }

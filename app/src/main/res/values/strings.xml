@@ -96,6 +96,7 @@
     <string name="about_bench_title">GEMM Benchmark (W16A16 &amp; W8A16)</string>
     <string name="btn_run_benchmark">Run GEMM Benchmark</string>
     <string name="bench_running">Running W16A16 &amp; W8A16 GEMM benchmark…</string>
+    <string name="bench_blocked_by_queue">Queue is currently running — Benchmark is disabled until generation finishes or is paused.</string>
     <string name="bench_idle">Tap "Run GEMM Benchmark" to measure W16A16 &amp; W8A16 GFLOPS &amp; latency.</string>
     <string name="about_arch_title">Architecture &amp; Streaming</string>
     <string name="about_arch_desc">• DiT: DreamLite2-mobile 0.39B Hybrid DiT (20 layers: 2 Full + 16 RoPE Linear + 2 Full, 4-step CFG-free, W16A16 ASFT Streaming)\n• Text Encoder: Qwen3.5-0.8B Text-Only (24 layers: 18 GatedDeltaNet + 6 Full, W8A16 Q8_0 ASFT Streaming, pread embeddings)\n• VAE: TAEF2 Tiny VAE (32-ch latent, FP16 ASFT)\n• Backends: CPU (ARM64 NEON), GPU (OpenCL / Vulkan), Qualcomm NPU (QNN HTP)</string>

@@ -96,6 +96,7 @@
     <string name="about_bench_title">GEMM Benchmark（W16A16 / W8A16）</string>
     <string name="btn_run_benchmark">執行 GEMM Benchmark</string>
     <string name="bench_running">正在實測 W16A16 與 W8A16 的 GEMM 效能…</string>
+    <string name="bench_blocked_by_queue">Queue 正在執行生成中，暫不允許同時執行 GEMM Benchmark。</string>
     <string name="bench_idle">點擊「執行 GEMM Benchmark」實測 W16A16 與 W8A16 的 GFLOPS 與延遲。</string>
     <string name="about_arch_title">架構與 Layer Streaming</string>
     <string name="about_arch_desc">• DiT: DreamLite2-mobile 0.39B Hybrid DiT（20 層：2 Full + 16 RoPE Linear + 2 Full，4-step CFG-free，W16A16 ASFT Streaming）\n• Text Encoder: Qwen3.5-0.8B 純文字（24 層：18 GatedDeltaNet + 6 Full，W8A16 Q8_0 ASFT Streaming，pread 查表）\n• VAE: TAEF2 Tiny VAE（32-ch latent，FP16 ASFT）\n• Backends: CPU (ARM64 NEON)、GPU (OpenCL / Vulkan)、Qualcomm NPU (QNN HTP)</string>
