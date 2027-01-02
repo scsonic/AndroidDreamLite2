@@ -1,9 +1,8 @@
-name: Android CI/CD (Build APK)
+name: Android CI/CD (Build APK & Auto Release)
 
 on:
   push:
     branches: [ main ]
-    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -13,12 +12,23 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build Android APK (arm64-v8a)
+    name: Build & Release Android APK (arm64-v8a)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Compute automatic version
+        id: ver
+        run: |
+          VCODE=$((4 + GITHUB_RUN_NUMBER))
+          VNAME="1.0.${VCODE}"
+          TAG="v${VNAME}"
+          echo "version_code=${VCODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VNAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Auto Version: ${TAG} (versionCode=${VCODE})"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -39,19 +49,15 @@ jobs:
       - name: Set up Gradle caching
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Ensure debug keystore & optional release signing
+      - name: Verify fixed repo debug keystore & optional release signing
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          if [ ! -f dreamlite2-debug.keystore ]; then
-            keytool -genkeypair -v -keystore dreamlite2-debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
+          test -f dreamlite2-debug.keystore || (echo "Missing fixed dreamlite2-debug.keystore in repo!" && exit 1)
+          keytool -list -v -keystore dreamlite2-debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:"
           if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
             echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > release.keystore
             {
@@ -62,38 +68,41 @@ jobs:
             } >> local.properties
             echo "Release signing configured from GitHub Secrets."
           else
-            echo "No RELEASE_KEYSTORE_BASE64 secret set; Release APK will use debug signing."
+            echo "Using fixed repo dreamlite2-debug.keystore for consistent upgradeable APK signing."
           fi
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Build Debug & Release APKs
-        run: ./gradlew :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
-
-      - name: Verify APK outputs
         run: |
-          ls -lh app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk
+          ./gradlew :app:assembleDebug :app:assembleRelease \
+            -PVERSION_CODE=${{ steps.ver.outputs.version_code }} \
+            -PVERSION_NAME=${{ steps.ver.outputs.version_name }} \
+            --no-daemon --stacktrace
 
-      - name: Upload Debug APK artifact
+      - name: Package versioned APKs
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/*.apk "dist/DreamLite2-${{ steps.ver.outputs.tag }}-arm64-release.apk"
+          cp app/build/outputs/apk/debug/*.apk   "dist/DreamLite2-${{ steps.ver.outputs.tag }}-arm64-debug.apk"
+          ls -lh dist/
+
+      - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: DreamLite2-arm64-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: DreamLite2-${{ steps.ver.outputs.tag }}-apks
+          path: dist/*.apk
           retention-days: 30
 
-      - name: Upload Release APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: DreamLite2-arm64-release-apk
-          path: app/build/outputs/apk/release/*.apk
-          retention-days: 30
-
-      - name: Create GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish to GitHub Releases
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: DreamLite2 ${{ steps.ver.outputs.tag }} (arm64-v8a)
           generate_release_notes: true
+          make_latest: true
           files: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/apk/debug/*.apk
+            dist/DreamLite2-${{ steps.ver.outputs.tag }}-arm64-release.apk
+            dist/DreamLite2-${{ steps.ver.outputs.tag }}-arm64-debug.apk
